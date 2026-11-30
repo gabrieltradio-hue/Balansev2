@@ -25,6 +25,10 @@ class AuthError(Exception):
     """A problem to show the person, in plain words."""
 
 
+class EmailNotConfirmed(AuthError):
+    """The password is right, but the emailed code has not been entered yet."""
+
+
 @dataclass
 class Member:
     user_id: str
@@ -176,7 +180,9 @@ class Accounts:
         try:
             self.client.auth.sign_in_with_password({"email": email, "password": password})
         except Exception as exc:
-            raise AuthError(_plain(exc)) from exc
+            text = str(getattr(exc, "message", None) or exc).lower()
+            kind = EmailNotConfirmed if "email not confirmed" in text else AuthError
+            raise kind(_plain(exc)) from exc
         return self.membership()
 
     def sign_up(self, email: str, password: str, display_name: str = "") -> bool:
@@ -198,6 +204,12 @@ class Accounts:
             raise AuthError("Enter the code from the email: all of its digits.")
         try:
             self.client.auth.verify_otp({"email": _check_email(email), "token": code, "type": "signup"})
+        except Exception as exc:
+            raise AuthError(_plain(exc)) from exc
+
+    def resend_confirm_code(self, email: str) -> None:
+        try:
+            self.client.auth.resend({"type": "signup", "email": _check_email(email)})
         except Exception as exc:
             raise AuthError(_plain(exc)) from exc
 
