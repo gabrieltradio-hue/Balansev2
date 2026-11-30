@@ -56,6 +56,13 @@ def preview_backend():
 
 def accounts() -> Accounts:
     """This session's connection to the online database (one per app window or browser tab)."""
+    kept = st.session_state.get("_accounts")
+    if kept is not None and type(kept) is not Accounts:
+        # Streamlit reloaded balanse.auth after an update (a new deploy on Streamlit Cloud), but this
+        # session still holds an object made from the old code. Its errors would be the old AuthError,
+        # which the screens no longer recognise, so the app crashed. Rebuild it on the same connection,
+        # so whoever is signed in stays signed in.
+        st.session_state["_accounts"] = Accounts(kept.client)
     if "_accounts" not in st.session_state:
         if mode() == "preview":
             from tests.fake_supabase import FakeSupabase
@@ -69,6 +76,20 @@ def member() -> Optional[Member]:
     if mode() == "local":
         return LOCAL_OWNER
     return st.session_state.get("member")
+
+
+def sign_in_step() -> str:
+    """The sign-in screen saved in the page address (?step=confirm or ?step=reset), so a refresh
+    still shows the place to type an emailed code. Only the step is saved, never the email."""
+    step = st.query_params.get("step", "")
+    return step if step in ("confirm", "reset") else ""
+
+
+def set_sign_in_step(view: str) -> None:
+    if view in ("confirm", "reset"):
+        st.query_params["step"] = view
+    elif "step" in st.query_params:
+        del st.query_params["step"]
 
 
 def set_member(signed_in: Optional[Member]) -> None:

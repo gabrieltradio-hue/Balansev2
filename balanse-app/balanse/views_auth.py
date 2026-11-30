@@ -77,6 +77,7 @@ CSS = """
 def _go(view: str) -> None:
     st.session_state[VIEW] = view
     st.session_state.pop("auth_error", None)
+    session.set_sign_in_step(view)
 
 
 def _error(text: str) -> None:
@@ -106,6 +107,7 @@ def _signed_in(found: Optional[Member]) -> None:
         _go("business")
     else:
         session.set_member(found)
+        session.set_sign_in_step("")
         for key in (VIEW, "auth_error", "pending"):
             st.session_state.pop(key, None)
     st.rerun()
@@ -142,6 +144,11 @@ def _sign_in() -> None:
             if st.button("Forgot password?", key="to-forgot", type="tertiary"):
                 st.session_state["reset_email"] = email
                 _go("forgot"); st.rerun()
+            # for someone who closed or refreshed the page after Balanse emailed them a code
+            if st.button("Enter a code from an email", key="to-code", type="tertiary"):
+                if email.strip():
+                    st.session_state["pending"] = {"email": email.strip().lower()}
+                _go("confirm"); st.rerun()
         if st.button("Create an account", key="to-sign-up", type="tertiary"):
             _go("sign_up"); st.rerun()
 
@@ -195,12 +202,18 @@ def _sign_up() -> None:
 def _confirm() -> None:
     pending = st.session_state.get("pending") or {}
     email = pending.get("email", "")
-    _header("Check your email", f"Enter the code we emailed to <b>{escape(email)}</b>.")
+    if email:
+        _header("Check your email", f"Enter the code we emailed to <b>{escape(email)}</b>.")
+    else:       # after a refresh the page no longer knows the email, so ask for it
+        _header("Enter your code", "Type the email you signed up with and the code Balanse emailed you.")
     _preview_code(email)
     with st.form("auth-confirm", border=False):
+        if not email:
+            st.text_input("Email", key="cf-email", placeholder="you@example.com", autocomplete="email")
         code = st.text_input("Code", key="cf-code", placeholder="The code from the email", max_chars=12,
                              autocomplete="one-time-code")
         submitted = st.form_submit_button("Confirm", use_container_width=True)
+    email = email or (st.session_state.get("cf-email") or "").strip().lower()
     if submitted:
         try:
             accounts = session.accounts()
@@ -219,6 +232,7 @@ def _confirm() -> None:
         if st.button("Send a new code", key="cf-again", type="tertiary"):
             try:
                 session.accounts().resend_confirm_code(email)
+                st.session_state["pending"] = {**pending, "email": email}
                 st.session_state.pop("auth_error", None)
                 st.session_state["auth_notice"] = "A new code is on its way. Use the newest email."
             except AuthError as problem:
@@ -261,14 +275,20 @@ def _forgot() -> None:
 
 def _reset() -> None:
     email = st.session_state.get("reset_email", "")
-    _header("Reset your password", f"If <b>{escape(email)}</b> has an account, a code is on its way. "
-                                   "Enter it with your new password.")
+    if email:
+        _header("Reset your password", f"If <b>{escape(email)}</b> has an account, a code is on its way. "
+                                       "Enter it with your new password.")
+    else:       # after a refresh the page no longer knows the email, so ask for it
+        _header("Reset your password", "Type your account's email, the code Balanse emailed you and your new password.")
     _preview_code(email)
     with st.form("auth-reset", border=False):
+        if not email:
+            st.text_input("Email", key="rs-email", placeholder="you@example.com", autocomplete="email")
         code = st.text_input("Code", key="rs-code", placeholder="The code from the email", max_chars=10)
         password = st.text_input("New password", type="password", key="rs-password", placeholder="At least 8 characters", autocomplete="new-password")
         again = st.text_input("New password again", type="password", key="rs-password2", autocomplete="new-password")
         submitted = st.form_submit_button("Save new password", use_container_width=True)
+    email = email or (st.session_state.get("rs-email") or "").strip().lower()
     if submitted:
         try:
             if password != again:
@@ -280,6 +300,7 @@ def _reset() -> None:
         if st.button("Send a new code", key="rs-again", type="tertiary"):
             try:
                 session.accounts().send_reset_code(email)
+                st.session_state["reset_email"] = email
                 st.session_state["auth_notice"] = "A new code is on its way."
             except AuthError as problem:
                 _error(str(problem))
@@ -310,6 +331,8 @@ def gate() -> Optional[Member]:
         if session.mode() == "unconfigured":
             _not_set_up()
         else:
+            if VIEW not in st.session_state and session.sign_in_step():
+                st.session_state[VIEW] = session.sign_in_step()      # refreshed while waiting for a code
             try:
                 SCREENS.get(st.session_state.get(VIEW, "sign_in"), _sign_in)()
             except AuthError as problem:                     # no internet when connecting
