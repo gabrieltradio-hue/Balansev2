@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from . import services, ui
+from . import services, session, ui
 from .engine import ALL_STATUSES, OPTIMAL, NO_SALES, OVERSTOCK, STOCKOUT, UNDERSTOCK, fmt
 
 NEEDS_REVIEW_LIMIT = 5
@@ -172,21 +172,22 @@ def inventory() -> None:
         if right.button("Open details", type="primary", use_container_width=True):
             ui.go("product_details", chosen)
 
-    with st.expander("Delete several products"):
-        st.write("Choose the products to remove. Each one is deleted with its sales records, stock records and alert. This cannot be undone.")
-        match = st.text_input("Name contains", placeholder="e.g. Sample, to list only matching products", key="bulk-match")
-        pool = {r["product_id"]: r["name"] for r in results if match.strip().lower() in r["name"].lower()}
-        all_matching = st.checkbox(f"Select all {len(pool)} matching products", key=f"bulk-all-{match}") if match.strip() and pool else False
-        picked = st.multiselect("Products to delete", list(pool), default=list(pool) if all_matching else [], format_func=lambda i: pool[i],
-                                placeholder="Choose products", key=f"bulk-pick-{match}-{all_matching}")
-        sure = st.checkbox(f"Yes, permanently delete {len(picked)} product{'s' if len(picked) != 1 else ''}", key=f"bulk-sure-{len(picked)}", disabled=not picked)
-        if st.button("Delete selected products", disabled=not (picked and sure)):
-            for pid in picked:
-                services.delete_product(ui.repo(), pid)
-            st.session_state.pop("product_id", None)
-            ui.changed()
-            ui.flash(f"{len(picked)} product{'s' if len(picked) != 1 else ''} deleted.")
-            st.rerun()
+    if session.is_owner():                 # only the owner deletes products
+        with st.expander("Delete several products"):
+            st.write("Choose the products to remove. Each one is deleted with its sales records, stock records and alert. This cannot be undone.")
+            match = st.text_input("Name contains", placeholder="e.g. Sample, to list only matching products", key="bulk-match")
+            pool = {r["product_id"]: r["name"] for r in results if match.strip().lower() in r["name"].lower()}
+            all_matching = st.checkbox(f"Select all {len(pool)} matching products", key=f"bulk-all-{match}") if match.strip() and pool else False
+            picked = st.multiselect("Products to delete", list(pool), default=list(pool) if all_matching else [], format_func=lambda i: pool[i],
+                                    placeholder="Choose products", key=f"bulk-pick-{match}-{all_matching}")
+            sure = st.checkbox(f"Yes, permanently delete {len(picked)} product{'s' if len(picked) != 1 else ''}", key=f"bulk-sure-{len(picked)}", disabled=not picked)
+            if st.button("Delete selected products", disabled=not (picked and sure)):
+                for pid in picked:
+                    services.delete_product(ui.repo(), pid)
+                st.session_state.pop("product_id", None)
+                ui.changed()
+                ui.flash(f"{len(picked)} product{'s' if len(picked) != 1 else ''} deleted.")
+                st.rerun()
 
     table = pd.DataFrame({"Product": [r["name"] for r in rows], "Category": [r["category"] for r in rows],
                           "Current stock": [r["current_stock"] for r in rows], "Average daily sales": [r["avg_daily_sales"] for r in rows],
@@ -269,21 +270,22 @@ def reorder_recommendations() -> None:
         return
 
     with ui.card("reorder-target", "Target days of supply"):
-        with st.form("target-form", border=False):
-            left, right = st.columns([1, 3], vertical_alignment="bottom")
-            target = left.number_input("Target days of supply", min_value=1, max_value=3650, step=1, value=settings.target_days_of_supply,
-                                       help="How many days of sales you want your stock to cover after reordering.")
-            if right.form_submit_button("Save target and recalculate"):
-                saved, errors, warnings = services.save_settings(ui.repo(), dict(settings.as_dict(), target_days_of_supply=target))
-                if errors:
-                    for problem in errors:
-                        st.error(problem)
-                else:
-                    ui.changed()
-                    for warning in warnings:
-                        ui.flash(warning, "warning")
-                    ui.flash(f"Target days of supply saved: {saved.target_days_of_supply} days.")
-                    st.rerun()
+        if session.is_owner():                 # the target is a setting: only the owner changes it
+            with st.form("target-form", border=False):
+                left, right = st.columns([1, 3], vertical_alignment="bottom")
+                target = left.number_input("Target days of supply", min_value=1, max_value=3650, step=1, value=settings.target_days_of_supply,
+                                           help="How many days of sales you want your stock to cover after reordering.")
+                if right.form_submit_button("Save target and recalculate"):
+                    saved, errors, warnings = services.save_settings(ui.repo(), dict(settings.as_dict(), target_days_of_supply=target))
+                    if errors:
+                        for problem in errors:
+                            st.error(problem)
+                    else:
+                        ui.changed()
+                        for warning in warnings:
+                            ui.flash(warning, "warning")
+                        ui.flash(f"Target days of supply saved: {saved.target_days_of_supply} days.")
+                        st.rerun()
 
         st.markdown(f'<div class="bal-mono" style="font-size:13px;line-height:1.7;color:var(--text2)">target stock = sells per day × {settings.target_days_of_supply} target days<br>'
                     'suggested quantity = target stock − (current stock + units on order), never below 0 (rounded up to whole units)</div>', unsafe_allow_html=True)

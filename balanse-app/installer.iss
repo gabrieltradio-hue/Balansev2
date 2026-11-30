@@ -18,6 +18,8 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UninstallDisplayIcon={app}\Balanse.exe
+; The balance-scale icon from the sidebar (scripts/make_icon.py)
+SetupIconFile=assets\balanse.ico
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked

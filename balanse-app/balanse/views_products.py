@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from . import demo_data, services, ui, validation
+from . import services, session, ui, validation
 from .engine import NO_SALES, OVERSTOCK, fmt
 from .repository import StorageError
 
@@ -63,7 +63,7 @@ def product_details() -> None:
 
     st.title(product["name"])
     st.markdown(f'<div class="bal-sub">{escape(product["category"])} · unit cost {ui.money(product["unit_cost"])} · replenishment lead time {lead} days'
-                + (" · demonstration product" if product["is_demo"] else "") + "</div>", unsafe_allow_html=True)
+                + "</div>", unsafe_allow_html=True)
     st.markdown(ui.figs([
         ("Status", ui.status_html(result["status"]), ""),
         ("Current stock", ui.units(result["current_stock"]), ""),
@@ -152,15 +152,16 @@ def product_details() -> None:
                     ui.changed()
                     ui.flash(f"'{clean['name']}' saved. Results recalculated.")
                     st.rerun()
-    with st.expander("Delete this product"):
-        st.write("This removes the product with its sales records, stock records and alert. It cannot be undone.")
-        sure = st.checkbox(f"Yes, delete '{product['name']}'", key=f"sure-{product['id']}")
-        if st.button("Delete product", disabled=not sure):
-            services.delete_product(ui.repo(), product["id"])
-            st.session_state.pop("product_id", None)
-            ui.changed()
-            ui.flash(f"'{product['name']}' deleted.")
-            st.rerun()
+    if session.is_owner():                     # only the owner deletes products
+        with st.expander("Delete this product"):
+            st.write("This removes the product with its sales records, stock records and alert. It cannot be undone.")
+            sure = st.checkbox(f"Yes, delete '{product['name']}'", key=f"sure-{product['id']}")
+            if st.button("Delete product", disabled=not sure):
+                services.delete_product(ui.repo(), product["id"])
+                st.session_state.pop("product_id", None)
+                ui.changed()
+                ui.flash(f"'{product['name']}' deleted.")
+                st.rerun()
 
 # ====================================================================== Sales History
 def sales_history() -> None:
@@ -208,29 +209,21 @@ def sales_history() -> None:
                                         "Record": st.column_config.NumberColumn(help="Record number, used to remove a wrong entry below")})
             st.download_button("Download these records (CSV)", table.to_csv(index=False).encode("utf-8"),
                                file_name="balanse_sales_history.csv", mime="text/csv")
-        with st.expander("Remove a wrong sales record"):
-            st.caption("Removes the record from the history. It does not change the current stock quantity.")
-            by_id = {s["id"]: s for s in rows}
-            record = st.selectbox("Record", list(by_id), format_func=lambda i: (
-                f"#{i} · {by_id[i]['sale_date']:%b %d, %Y} · {names.get(by_id[i]['product_id'], '?')} · {fmt(by_id[i]['quantity_sold'])} units"))
-            if st.button("Remove this record"):
-                ui.repo().delete_sale(record)
-                ui.changed()
-                ui.flash("Sales record removed. Results recalculated.")
-                st.rerun()
+        if session.is_owner():                 # only the owner removes sales records
+            with st.expander("Remove a wrong sales record"):
+                st.caption("Removes the record from the history. It does not change the current stock quantity.")
+                by_id = {s["id"]: s for s in rows}
+                record = st.selectbox("Record", list(by_id), format_func=lambda i: (
+                    f"#{i} · {by_id[i]['sale_date']:%b %d, %Y} · {names.get(by_id[i]['product_id'], '?')} · {fmt(by_id[i]['quantity_sold'])} units"))
+                if st.button("Remove this record"):
+                    ui.repo().delete_sale(record)
+                    ui.changed()
+                    ui.flash("Sales record removed. Results recalculated.")
+                    st.rerun()
 
 
 # ====================================================================== Data Input
-def _demo_blocks_real_entries(data: dict) -> bool:
-    if services.has_demo_data(data["products"]):
-        st.warning("Demonstration data is loaded in this store. To enter your own products, either switch to another store "
-                   "or add a new one from the switcher at the top of the sidebar, or clear the demonstration data (last tab).")
-        return True
-    return False
-
-
 def _tab_add_product(data: dict) -> None:
-    blocked = _demo_blocks_real_entries(data)
     categories = sorted({p["category"] for p in data["products"]})
     n = st.session_state.get("add_form_n", 0)      # changes after each save, which gives a fresh, empty form
     with st.form(f"add-product-{n}", clear_on_submit=False):
@@ -244,7 +237,7 @@ def _tab_add_product(data: dict) -> None:
                               help="How many days your own supplier takes to deliver after you order.")
         on_order = d.number_input("Units on order", value=None, step=1, min_value=0, placeholder="0 if none", key=f"add-on-order-{n}",
                                   help="Ordered from your supplier but not yet received. Leave blank if none.")
-        if st.form_submit_button("Save product", type="primary", disabled=blocked):
+        if st.form_submit_button("Save product", type="primary"):
             clean, errors = validation.validate_product(
                 {"name": name, "category": category, "current_stock": stock, "unit_cost": cost, "lead_time_days": lead,
                  "on_order_units": on_order},
@@ -288,17 +281,15 @@ def _tab_record_sale(data: dict) -> None:
 
 
 IMPORTS = {
-    "Products": {"columns": "product_name, category, current_stock, unit_cost, lead_time_days", "sample": "products.csv"},
-    "Sales records": {"columns": "product_name, sale_date, quantity_sold", "sample": "sales.csv"},
-    "Stock records": {"columns": "product_name, record_date, stock_quantity", "sample": "stock_records.csv"},
+    "Products": {"columns": "product_name, category, current_stock, unit_cost, lead_time_days"},
+    "Sales records": {"columns": "product_name, sale_date, quantity_sold"},
+    "Stock records": {"columns": "product_name, record_date, stock_quantity"},
 }
 
 
 def _tab_import(data: dict) -> None:
     kind = st.radio("What does the file contain?", list(IMPORTS), horizontal=True)
-    st.caption(f"Columns needed: `{IMPORTS[kind]['columns']}`. Dates as YYYY-MM-DD. "
-               f"A sample file is in the project's `sample_data/{IMPORTS[kind]['sample']}`.")
-    blocked = kind == "Products" and _demo_blocks_real_entries(data)
+    st.caption(f"Columns needed: `{IMPORTS[kind]['columns']}`. Dates as YYYY-MM-DD.")
     uploaded = st.file_uploader("CSV file", type=["csv"], key=f"upload-{kind}")
     if uploaded is None:
         return
@@ -339,7 +330,7 @@ def _tab_import(data: dict) -> None:
             st.caption("Imported sales are history. They do not change the current stock quantity.")
         if kind == "Stock records":
             st.caption("A stock record dated today also becomes the product's current stock.")
-        if st.button(f"Save {len(valid)} valid row(s)", type="primary", disabled=blocked):
+        if st.button(f"Save {len(valid)} valid row(s)", type="primary"):
             if kind == "Products":
                 services.add_products(ui.repo(), valid)
             elif kind == "Sales records":
@@ -353,37 +344,9 @@ def _tab_import(data: dict) -> None:
         st.warning("No valid rows to save.")
 
 
-def _tab_demo(data: dict) -> None:
-    st.markdown(f"**{demo_data.LABEL}**")
-    if services.has_demo_data(data["products"]):
-        st.success("Demonstration data is loaded.")
-        if st.button("Clear demonstration data"):
-            removed = services.clear_demo_data(ui.repo())
-            st.session_state.pop("product_id", None)
-            ui.changed()
-            ui.flash(f"Demonstration data cleared ({removed} products with their records). You can now enter your own records.")
-            st.rerun()
-    else:
-        if data["products"]:
-            st.info("You have your own products saved, so demonstration data cannot be loaded. The two are never mixed.")
-        elif st.button("Load demonstration data", type="primary"):
-            problems = services.load_demo_data(ui.repo())
-            ui.changed()
-            for problem in problems:
-                ui.flash(problem, "error")
-            if not problems:
-                ui.flash("Demonstration data loaded. Open the Dashboard to see it.")
-            st.rerun()
-    with st.expander("Answer key for the demonstration data (default settings)"):
-        st.caption("Worked out by hand for: sales period 30 days, buffer 3 days, maximum 30 days, target 14 days.")
-        st.dataframe(pd.DataFrame({"Product": list(demo_data.EXPECTED_STATUS), "Expected status": list(demo_data.EXPECTED_STATUS.values()),
-                                   "Hand working": [demo_data.HAND_WORKING[n] for n in demo_data.EXPECTED_STATUS]}),
-                     hide_index=True, use_container_width=True)
-
-
 def data_input() -> None:
     data = ui.page_header("Data Input")
-    tabs = st.tabs(["Add a product", "Record a sale", "Import CSV", "Demonstration data"])
+    tabs = st.tabs(["Add a product", "Record a sale", "Import CSV"])
     try:
         with tabs[0], ui.card("input-add"):
             _tab_add_product(data)
@@ -391,7 +354,5 @@ def data_input() -> None:
             _tab_record_sale(data)
         with tabs[2], ui.card("input-import"):
             _tab_import(data)
-        with tabs[3], ui.card("input-demo"):
-            _tab_demo(data)
     except StorageError as problem:
         st.error(f"Nothing was saved. {problem}")

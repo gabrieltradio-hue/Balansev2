@@ -1,5 +1,5 @@
 """What the screens ask for: load and analyze the data, save products and sales,
-import files, keep the alerts list in step, and load or clear demonstration data.
+import files, and keep the alerts list in step.
 
 No Streamlit here, so every function can be tested without a browser.
 """
@@ -8,7 +8,6 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Optional
 
-from . import demo_data
 from .engine import OPTIMAL, Settings, analyze_all
 from .repository import Repository
 from .validation import validate_settings
@@ -31,12 +30,13 @@ def save_settings(repo: Repository, values: dict) -> tuple[Optional[Settings], l
 def load_everything(repo: Repository, as_of: Optional[date] = None) -> dict:
     """Read all saved data, run the analysis, and bring the alerts list up to date."""
     as_of = as_of or date.today()
-    settings = get_settings(repo)
-    products = repo.list_products()
-    sales = repo.list_sales()
-    records = repo.list_inventory_records()
-    results = analyze_all(products, sales, records, settings, as_of)
-    alerts = sync_alerts(repo, results)
+    with repo.one_load():
+        settings = get_settings(repo)
+        products = repo.list_products()
+        sales = repo.list_sales()
+        records = repo.list_inventory_records()
+        results = analyze_all(products, sales, records, settings, as_of)
+        alerts = sync_alerts(repo, results)
     return {"as_of": as_of, "settings": settings, "products": products, "sales": sales,
             "records": records, "results": results, "alerts": alerts}
 
@@ -52,31 +52,31 @@ def sync_alerts(repo: Repository, results: list[dict]) -> list[dict]:
     """
     existing = {a["product_id"]: a for a in repo.list_alerts()}
     wanted = {r["product_id"]: r for r in results if r["status"] != OPTIMAL}
-    for product_id, alert in existing.items():
-        if product_id not in wanted:
-            repo.delete_alert(product_id)
+    gone = [product_id for product_id in existing if product_id not in wanted]
+    for product_id in gone:
+        repo.delete_alert(product_id)
+    changed = []
     for product_id, result in wanted.items():
         old = existing.get(product_id)
         new = {"product_id": product_id, "classification": result["status"],
                "explanation": result["explanation"], "suggested_action": result["suggested_action"]}
         if old is None or old["classification"] != result["status"]:
-            repo.upsert_alert(dict(new, reviewed=False, reviewed_at=None))
+            changed.append(dict(new, reviewed=False, reviewed_at=None))
         elif old["explanation"] != result["explanation"] or old["suggested_action"] != result["suggested_action"]:
-            repo.upsert_alert(dict(new, reviewed=old["reviewed"], reviewed_at=old.get("reviewed_at"),
-                                   created_at=old.get("created_at")))
-    by_product = {a["product_id"]: a for a in repo.list_alerts()}
+            changed.append(dict(new, reviewed=old["reviewed"], reviewed_at=old.get("reviewed_at"),
+                                created_at=old.get("created_at")))
+    if changed:
+        repo.upsert_alerts(changed)
+    # read them again only when something was saved or removed
+    by_product = {a["product_id"]: a for a in repo.list_alerts()} if changed or gone else existing
     return [dict(by_product[r["product_id"]], **{"result": r}) for r in results if r["product_id"] in by_product]
 
 
 # ---------------------------------------------------------------- products
-def has_demo_data(products: list[dict]) -> bool:
-    return any(p["is_demo"] for p in products)
-
-
-def add_products(repo: Repository, clean_rows: list[dict], as_of: Optional[date] = None, is_demo: bool = False) -> list[dict]:
+def add_products(repo: Repository, clean_rows: list[dict], as_of: Optional[date] = None) -> list[dict]:
     """Save new products and write today's stock quantity into the stock history."""
     as_of = as_of or date.today()
-    saved = repo.insert_products(clean_rows, is_demo=is_demo)
+    saved = repo.insert_products(clean_rows)
     repo.upsert_inventory_records(
         [{"product_id": p["id"], "record_date": as_of, "stock_quantity": p["current_stock"]} for p in saved])
     return saved
@@ -127,28 +127,6 @@ def import_stock_records(repo: Repository, valid_rows: list[dict], as_of: Option
     return count
 
 
-# ---------------------------------------------------------------- demonstration data
-def load_demo_data(repo: Repository, as_of: Optional[date] = None, category: Optional[str] = None) -> list[str]:
-    """Load the fictional data set. Refused when real products exist, so the two are never mixed."""
-    as_of = as_of or date.today()
-    products = repo.list_products()
-    if any(not p["is_demo"] for p in products):
-        return ["You already have your own products saved. Demonstration data is not mixed with real records. "
-                "Delete your own products first if you want to load the demonstration data."]
-    if products:
-        return ["Demonstration data is already loaded."]
-    data = demo_data.build(as_of, category)
-    saved = repo.insert_products(data["products"], is_demo=True)
-    ids = {p["name"]: p["id"] for p in saved}
-    repo.insert_sales([dict(s, product_id=ids[s["name"]]) for s in data["sales"]])
-    repo.upsert_inventory_records([dict(r, product_id=ids[r["name"]]) for r in data["stock_records"]])
-    return []
-
-
-def clear_demo_data(repo: Repository) -> int:
-    return repo.delete_demo_products()
-
-
 def daily_sales_series(sales: list[dict], product_id, start: date, end: date) -> list[tuple[date, float]]:
     """Units sold per day for one product, with 0 for days without a sale (for charts)."""
     totals: dict[date, float] = {}
@@ -157,3 +135,63 @@ def daily_sales_series(sales: list[dict], product_id, start: date, end: date) ->
             totals[s["sale_date"]] = totals.get(s["sale_date"], 0.0) + s["quantity_sold"]
     days = (end - start).days + 1
     return [(start + timedelta(days=i), totals.get(start + timedelta(days=i), 0.0)) for i in range(days)]
+
+
+# ---------------------------------------------------------------- bringing in data from this computer
+def copy_into(source: Repository, target: Repository) -> dict:
+    """The owner's one-time upload: copy every store's products, sales records, stock records and settings
+    from one storage (the local file on this computer) into another (the business's online account).
+
+    A store with the same name is filled in rather than created again. Products already in the target store
+    (same name) are skipped with their history, so running it twice does not count anything twice.
+    Returns how much was copied."""
+    counts = {"stores": 0, "products": 0, "sales": 0, "stock": 0, "skipped": 0}
+    all_target = target.list_stores()
+    target_stores = {s["name"].lower(): s for s in all_target}
+    # a brand-new account has one empty "Main store": the first store brought in takes it over (and its name)
+    spare = None
+    if len(all_target) == 1:
+        target.use_store(all_target[0]["id"])
+        if not target.list_products():
+            spare = all_target[0]
+    for store in source.list_stores():
+        source.use_store(store["id"])
+        products = source.list_products()
+        if not products:
+            continue
+        dest = target_stores.get(store["name"].lower())
+        if dest is None and spare is not None:
+            if spare["name"].lower() != store["name"].lower():
+                target.rename_store(spare["id"], store["name"])
+            dest, spare = {"id": spare["id"], "name": store["name"]}, None
+            target_stores[store["name"].lower()] = dest
+        if dest is None:
+            dest = target.create_store(store["name"])
+            target_stores[dest["name"].lower()] = dest
+            counts["stores"] += 1
+        target.use_store(dest["id"])
+        existing = {p["name"].lower() for p in target.list_products()}
+        new = [p for p in products if p["name"].lower() not in existing]
+        counts["skipped"] += len(products) - len(new)
+        if not new:
+            continue
+        saved = target.insert_products([{"name": p["name"], "category": p["category"], "current_stock": p["current_stock"],
+                                         "unit_cost": p["unit_cost"], "lead_time_days": p["lead_time_days"],
+                                         "on_order_units": p.get("on_order_units") or 0, "created_at": p.get("created_at")} for p in new])
+        new_id = {p["name"].lower(): p["id"] for p in saved}
+        moved = {p["id"]: new_id[p["name"].lower()] for p in new if p["name"].lower() in new_id}
+        sales = [{"product_id": moved[s["product_id"]], "sale_date": s["sale_date"], "quantity_sold": s["quantity_sold"]}
+                 for s in source.list_sales() if s["product_id"] in moved]
+        records = [{"product_id": moved[r["product_id"]], "record_date": r["record_date"], "stock_quantity": r["stock_quantity"]}
+                   for r in source.list_inventory_records() if r["product_id"] in moved]
+        if sales:
+            target.insert_sales(sales)
+        if records:
+            target.upsert_inventory_records(records)
+        settings = source.get_settings()
+        if settings and not target.get_settings():
+            target.save_settings(settings)
+        counts["products"] += len(saved)
+        counts["sales"] += len(sales)
+        counts["stock"] += len(records)
+    return counts

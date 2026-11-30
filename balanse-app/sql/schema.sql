@@ -22,7 +22,7 @@ create table if not exists products (
     current_stock   numeric     not null check (current_stock >= 0),
     unit_cost       numeric     not null check (unit_cost >= 0),
     lead_time_days  integer     not null check (lead_time_days >= 0),
-    is_demo         boolean     not null default false,   -- true for DEMONSTRATION DATA only
+    is_demo         boolean     not null default false,   -- no longer used: the app has no demonstration data (kept so older data still loads)
     created_at      timestamptz not null default now(),
     updated_at      timestamptz not null default now()
 );
@@ -109,11 +109,113 @@ create table if not exists price_records (
     data_source         text
 );
 
+-- 7. Accounts: businesses and their members ---------------------------------
+-- Every person signs in with Supabase Auth (email and password). A person belongs to one business,
+-- as its owner or as staff. Stores belong to a business, and everything else belongs to a store, so
+-- the rules below let each person reach only their own business's data.
+create table if not exists businesses (
+    id          bigint generated always as identity primary key,
+    name        text        not null check (length(trim(name)) between 1 and 80),
+    join_code   text        not null unique default upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8)),
+    created_at  timestamptz not null default now()
+);
+create table if not exists members (
+    user_id       uuid        primary key references auth.users (id) on delete cascade,
+    business_id   bigint      not null references businesses (id) on delete cascade,
+    role          text        not null check (role in ('owner', 'staff')),
+    display_name  text        not null default '',
+    email         text        not null default '',
+    created_at    timestamptz not null default now()
+);
+create index if not exists members_business on members (business_id);
+-- Stores now belong to a business (added before the helper functions below, which refer to it)
+alter table stores add column if not exists business_id bigint references businesses (id) on delete cascade;
+
+-- Helpers used by the rules. "security definer" lets them read members without the rules looping.
+create or replace function public.my_business() returns bigint
+    language sql stable security definer set search_path = public
+    as $$ select business_id from members where user_id = auth.uid() $$;
+create or replace function public.is_owner() returns boolean
+    language sql stable security definer set search_path = public
+    as $$ select coalesce((select role = 'owner' from members where user_id = auth.uid()), false) $$;
+create or replace function public.my_store(sid bigint) returns boolean
+    language sql stable security definer set search_path = public
+    as $$ select exists (select 1 from stores where id = sid and business_id = public.my_business()) $$;
+create or replace function public.my_product(pid bigint) returns boolean
+    language sql stable security definer set search_path = public
+    as $$ select exists (select 1 from products p join stores s on s.id = p.store_id
+                         where p.id = pid and s.business_id = public.my_business()) $$;
+
+-- New stores take the signed-in person's business automatically.
+alter table stores alter column business_id set default public.my_business();
+drop index if exists stores_name_unique;                       -- store names only need to be unique inside one business
+create unique index if not exists stores_business_name_unique on stores (business_id, lower(name));
+-- the "Main store" row created above for single-user projects has no business; remove it while it is empty
+delete from stores where business_id is null and not exists (select 1 from products where products.store_id = stores.id);
+
+-- Signing up as an owner: creates the business, the owner's membership and the first store.
+create or replace function public.create_business(business_name text, display_name text default '')
+    returns json language plpgsql security definer set search_path = public as $$
+declare biz businesses;
+begin
+    if auth.uid() is null then raise exception 'Sign in first.'; end if;
+    if exists (select 1 from members where user_id = auth.uid()) then raise exception 'This account already belongs to a business.'; end if;
+    if length(trim(coalesce(business_name, ''))) = 0 then raise exception 'Enter the business name.'; end if;
+    insert into businesses (name) values (trim(business_name)) returning * into biz;
+    insert into members (user_id, business_id, role, display_name, email)
+        values (auth.uid(), biz.id, 'owner', coalesce(trim(display_name), ''), coalesce(auth.jwt() ->> 'email', ''));
+    insert into stores (name, business_id) values ('Main store', biz.id);
+    return json_build_object('business_id', biz.id, 'business_name', biz.name, 'role', 'owner');
+end $$;
+
+-- Signing up as staff: joins the business whose join code was typed.
+create or replace function public.join_business(code text, display_name text default '')
+    returns json language plpgsql security definer set search_path = public as $$
+declare biz businesses;
+begin
+    if auth.uid() is null then raise exception 'Sign in first.'; end if;
+    if exists (select 1 from members where user_id = auth.uid()) then raise exception 'This account already belongs to a business.'; end if;
+    select * into biz from businesses where join_code = upper(trim(code));
+    if biz.id is null then raise exception 'That join code is not right. Ask the owner for the current code.'; end if;
+    insert into members (user_id, business_id, role, display_name, email)
+        values (auth.uid(), biz.id, 'staff', coalesce(trim(display_name), ''), coalesce(auth.jwt() ->> 'email', ''));
+    return json_build_object('business_id', biz.id, 'business_name', biz.name, 'role', 'staff');
+end $$;
+
+-- Who am I: the signed-in person's business and role (null until they have finished signing up).
+create or replace function public.my_membership() returns json
+    language sql stable security definer set search_path = public as $$
+    select json_build_object('business_id', b.id, 'business_name', b.name, 'role', m.role,
+                             'display_name', m.display_name, 'email', m.email,
+                             'join_code', case when m.role = 'owner' then b.join_code end)
+    from members m join businesses b on b.id = m.business_id where m.user_id = auth.uid() $$;
+
+-- Owner only: a new join code (the old one stops working), and removing a staff member.
+create or replace function public.new_join_code() returns text
+    language plpgsql security definer set search_path = public as $$
+declare code text;
+begin
+    if not public.is_owner() then raise exception 'Only the owner can change the join code.'; end if;
+    code := upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8));
+    update businesses set join_code = code where id = public.my_business();
+    return code;
+end $$;
+create or replace function public.remove_member(member uuid) returns void
+    language plpgsql security definer set search_path = public as $$
+begin
+    if not public.is_owner() then raise exception 'Only the owner can remove people.'; end if;
+    if member = auth.uid() then raise exception 'The owner cannot remove their own account.'; end if;
+    delete from members where user_id = member and business_id = public.my_business() and role = 'staff';
+end $$;
+
 -- Security ------------------------------------------------------------------
--- Row Level Security is switched ON with no policies. That blocks the public
--- "anon" key completely. BALANSE runs on the server (Streamlit) and connects
--- with the service_role key, which is allowed through. Keep that key in .env
--- or in Streamlit Secrets. Never put it in code or share it.
+-- The app connects with the public "anon" key and the signed-in person's session, never the
+-- service_role key. Row Level Security is on for every table; the policies below decide what a
+-- signed-in person may read or change. Owners can do everything in their business. Staff can do
+-- the day-to-day work but cannot change the settings, add, rename or delete stores, delete products
+-- or remove sales records.
+alter table businesses        enable row level security;
+alter table members           enable row level security;
 alter table stores            enable row level security;
 alter table store_settings    enable row level security;
 alter table products          enable row level security;
@@ -122,3 +224,79 @@ alter table inventory_records enable row level security;
 alter table user_settings     enable row level security;
 alter table alerts            enable row level security;
 alter table price_records     enable row level security;
+
+-- (each policy is dropped first so this file can be run again)
+drop policy if exists "business: members read"       on businesses;
+drop policy if exists "business: owner renames"      on businesses;
+drop policy if exists "members: same business reads" on members;
+drop policy if exists "stores: members read"         on stores;
+drop policy if exists "stores: owner adds"           on stores;
+drop policy if exists "stores: owner renames"        on stores;
+drop policy if exists "stores: owner deletes"        on stores;
+drop policy if exists "settings: members read"       on store_settings;
+drop policy if exists "settings: owner adds"         on store_settings;
+drop policy if exists "settings: owner changes"      on store_settings;
+drop policy if exists "products: members read"       on products;
+drop policy if exists "products: members add"        on products;
+drop policy if exists "products: members edit"       on products;
+drop policy if exists "products: owner deletes"      on products;
+drop policy if exists "sales: members read"          on sales_records;
+drop policy if exists "sales: members add"           on sales_records;
+drop policy if exists "sales: owner deletes"         on sales_records;
+drop policy if exists "stock: members read"          on inventory_records;
+drop policy if exists "stock: members add"           on inventory_records;
+drop policy if exists "stock: members edit"          on inventory_records;
+drop policy if exists "stock: owner deletes"         on inventory_records;
+drop policy if exists "alerts: members manage"       on alerts;
+drop policy if exists "prices: members read"         on price_records;
+
+create policy "business: members read"       on businesses for select to authenticated using (id = public.my_business());
+create policy "business: owner renames"      on businesses for update to authenticated using (id = public.my_business() and public.is_owner());
+create policy "members: same business reads" on members    for select to authenticated using (business_id = public.my_business());
+
+create policy "stores: members read"   on stores for select to authenticated using (business_id = public.my_business());
+create policy "stores: owner adds"     on stores for insert to authenticated with check (business_id = public.my_business() and public.is_owner());
+create policy "stores: owner renames"  on stores for update to authenticated using (business_id = public.my_business() and public.is_owner());
+create policy "stores: owner deletes"  on stores for delete to authenticated using (business_id = public.my_business() and public.is_owner());
+
+create policy "settings: members read"   on store_settings for select to authenticated using (public.my_store(store_id));
+create policy "settings: owner adds"     on store_settings for insert to authenticated with check (public.my_store(store_id) and public.is_owner());
+create policy "settings: owner changes"  on store_settings for update to authenticated using (public.my_store(store_id) and public.is_owner());
+
+create policy "products: members read"   on products for select to authenticated using (public.my_store(store_id));
+create policy "products: members add"    on products for insert to authenticated with check (public.my_store(store_id));
+create policy "products: members edit"   on products for update to authenticated using (public.my_store(store_id)) with check (public.my_store(store_id));
+create policy "products: owner deletes"  on products for delete to authenticated using (public.my_store(store_id) and public.is_owner());
+
+create policy "sales: members read"      on sales_records for select to authenticated using (public.my_product(product_id));
+create policy "sales: members add"       on sales_records for insert to authenticated with check (public.my_product(product_id));
+create policy "sales: owner deletes"     on sales_records for delete to authenticated using (public.my_product(product_id) and public.is_owner());
+
+create policy "stock: members read"      on inventory_records for select to authenticated using (public.my_product(product_id));
+create policy "stock: members add"       on inventory_records for insert to authenticated with check (public.my_product(product_id));
+create policy "stock: members edit"      on inventory_records for update to authenticated using (public.my_product(product_id)) with check (public.my_product(product_id));
+create policy "stock: owner deletes"     on inventory_records for delete to authenticated using (public.my_product(product_id) and public.is_owner());
+
+-- alerts are kept in step automatically whenever anyone opens the app, so every member may write them
+create policy "alerts: members manage"   on alerts for all to authenticated using (public.my_product(product_id)) with check (public.my_product(product_id));
+create policy "prices: members read"     on price_records for select to authenticated using (public.my_product(product_id));
+-- user_settings (from single-user versions) gets no policy: nothing reads it any more.
+
+-- Table access for signed-in people ----------------------------------------
+-- Newer Supabase projects do not give the API roles access to new tables automatically, so it is
+-- granted here. Signed-in people ("authenticated") may use the tables; the row-level policies above
+-- then decide WHICH rows. People who are not signed in ("anon") get nothing.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on table
+    businesses, members, stores, store_settings, products, sales_records, inventory_records, alerts, price_records
+    to authenticated;
+grant usage, select on all sequences in schema public to authenticated;     -- new ids for inserted rows
+revoke all on table
+    businesses, members, stores, store_settings, products, sales_records, inventory_records, alerts, price_records, user_settings
+    from anon;
+
+-- The account functions are for signed-in people only
+revoke all on function public.create_business(text, text), public.join_business(text, text), public.my_membership(),
+                       public.new_join_code(), public.remove_member(uuid) from public, anon;
+grant execute on function public.create_business(text, text), public.join_business(text, text), public.my_membership(),
+                          public.new_join_code(), public.remove_member(uuid) to authenticated;

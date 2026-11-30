@@ -24,8 +24,8 @@ streamlit run app.py
 ```
 
 The app opens in your browser at http://localhost:8501. With no Supabase details set, data is
-kept in a file called `balanse_local.db` in this folder, so you can try everything straight away.
-Go to **Data Input → Demonstration data → Load demonstration data** to see a filled-in app.
+kept in a file called `balanse_local.db` in this folder. It starts empty: add products or import CSV files
+in **Data Input**. Sample CSV files to try the import with are in `sample_data/`.
 
 ## Connect Supabase
 
@@ -66,7 +66,7 @@ the project if the app reports that it cannot read the data.
 Things to know:
 
 - **Use Supabase online.** Without it the app saves to a local file, and Streamlit Cloud wipes that file whenever the app restarts.
-- **Free apps are public.** Set `APP_PASSWORD` so only people with the password can open it. As the paper says, use demonstration data only, not real business records.
+- **Free apps are public.** Set `APP_PASSWORD` so only people with the password can open it.
 - To change a secret later: the app's **⋮ menu → Settings → Secrets**.
 
 ## Design (version 2)
@@ -91,7 +91,7 @@ Product Details has no menu entry: open it by clicking Details on any product.
 | Reorder Recommendations | Target days setting, target stock and a suggested quantity to review, with the formula |
 | Sales History | Saved sales by day, by product and date range, with a chart |
 | Product Details | Why this status, the numbers used, suggested action, simple projection, excess estimate, stock and sales history chart, edit and delete |
-| Data Input | Add a product, record a sale, import CSV files with a preview, load or clear demonstration data |
+| Data Input | Add a product, record a sale, import CSV files with a preview |
 | Price Market | Placeholder only. See below |
 | Settings | Sales period, buffer days, maximum and target days of supply |
 
@@ -116,15 +116,12 @@ today's sales period, make them again:
 python scripts/make_sample_csv.py
 ```
 
-## Demonstration data
+## No demonstration data
 
-**DEMONSTRATION DATA — NOT REAL BUSINESS RECORDS.** Fourteen made-up products in one category,
-with 60 days of invented sales and stock records. It includes every status and the special cases
-the paper lists for the dry run. The hand-worked answer key is in `balanse/demo_data.py` and on the
-Data Input page.
-
-- The category name is set by `DEMO_CATEGORY` in `.env`. The made-up product names are drinks and should be replaced once the research team chooses the category.
-- Demonstration data and your own records are never mixed. Clear the demonstration data before entering real products.
+BALANSE is the official app, so it has no demonstration data: every store starts empty and holds only
+the business's own records. A made-up set of fourteen products with a hand-worked answer key is kept for
+the automated tests only (`tests/demo_fixture.py`); it is not part of the app. Products marked as
+demonstration data in an older database file are removed when the app opens it.
 
 ## Formulas and rules
 
@@ -139,7 +136,7 @@ python -m pytest tests
 ```
 
 138 automated tests: the calculations and classification against a hand-worked answer key,
-boundary values, input checks, CSV imports, both storage back ends, alerts and demonstration data.
+boundary values, input checks, CSV imports, both storage back ends and alerts.
 
 ```bash
 python scripts/make_test_log.py
@@ -157,8 +154,8 @@ app.py                      start here: navigation, optional password
 balanse/engine.py           all formulas and classification rules (no Streamlit, no database)
 balanse/validation.py       checks for forms, settings and CSV files
 balanse/repository.py       storage: Supabase, or a local SQLite file when no credentials are set
-balanse/services.py         load and analyze, save, import, alerts, demonstration data
-balanse/demo_data.py        the made-up demonstration data set and its answer key
+balanse/services.py         load and analyze, save, import, alerts
+tests/demo_fixture.py       made-up test products and their answer key (tests only, not in the app)
 balanse/ui.py               shared screen pieces (status labels, formats, styles)
 balanse/views_overview.py   Dashboard, Inventory, Stock Alerts, Reorder Recommendations
 balanse/views_products.py   Product Details, Sales History, Data Input
@@ -182,14 +179,14 @@ docs/                       FORMULAS.md, TEST_LOG.md
 - Feature 8 (optional): stock and sales history chart per product
 - Feature 9 (optional): estimated money tied up in excess stock
 - Feature 10 (optional): simple projection of the run-out day against the lead time
-- Supabase storage with a local fallback, optional password, demonstration data, sample CSV files, automated tests and a test log
+- Supabase storage with a local fallback, optional password, sample CSV files, automated tests and a test log
 
 ## Not complete, and why
 
 - **Supabase has not been tested against a real project.** No credentials were available. The Supabase code runs in the automated tests against a small stand-in that copies the calls it makes, which is not the same as the real service. Test it once with your project before a demonstration.
 - **Streamlit Community Cloud deployment has not been tried.** The steps above follow Streamlit's process, but the app was only run locally.
 - **Default limits are provisional.** The paper sets them after the interviews, and the interview answers in Appendix B give no numbers.
-- **The product category is not final.** The paper chooses it from the interviews. The demonstration data uses "Beverages" as a stand-in.
+- **The product category is not final.** The paper chooses it from the interviews.
 - **Usability, ease of understanding and usefulness (Table 8)** need real users and the SUS questionnaire. They cannot be tested by code.
 - **Price Market / Price Fluctuation** is a placeholder on purpose, waiting for the specialist consultation.
 - **Sign-in is one shared password**, not separate user accounts.

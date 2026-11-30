@@ -1,52 +1,49 @@
 """BALANSE: start here:  streamlit run app.py
 
 Inventory risk and decision-support prototype for small and medium suppliers.
-This file only wires things together: settings from .env, the optional
-password, the navigation and the pages. Calculations are in balanse/engine.py.
+This file only wires things together: settings from .env, the sign-in screen,
+the navigation and the pages. Calculations are in balanse/engine.py.
 """
 from __future__ import annotations
 
-import hmac
 import os
+from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
 
 load_dotenv()                      # reads .env when running on your own computer
 
-st.set_page_config(page_title="BALANSE", page_icon=":material/inventory_2:", layout="wide")
+# The app icon (the sidebar's balance scale); scripts/make_icon.py draws it
+st.set_page_config(page_title="BALANSE", page_icon=str(Path(__file__).parent / "assets" / "balanse.png"), layout="wide")
+
+from balanse import loading  # noqa: E402
+
+# Made on every run, so the elements after it keep their positions. Filled before the slow
+# imports below on the first run only, not on every click.
+loader = st.empty()
+if "_booted" not in st.session_state:
+    loading.show(loader, first_open=True)
 
 # On Streamlit Community Cloud, credentials come from the app's Secrets box instead of .env
 try:
-    for _key in ("SUPABASE_URL", "SUPABASE_KEY", "APP_PASSWORD", "DEMO_CATEGORY", "CURRENCY_SYMBOL"):
+    for _key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_KEY", "CURRENCY_SYMBOL"):
         if _key in st.secrets and not os.environ.get(_key):
             os.environ[_key] = str(st.secrets[_key])
 except Exception:                  # no secrets file: nothing to copy
     pass
 
-from balanse import ui, views_misc, views_overview, views_products, views_barcode  # noqa: E402
+from balanse import session, ui, views_auth, views_misc, views_overview, views_products, views_barcode  # noqa: E402
 from balanse.repository import StorageError  # noqa: E402
 
-
-def password_gate() -> bool:
-    """Optional shared password (APP_PASSWORD). Free Streamlit Cloud apps are public, so set one before sharing the link."""
-    expected = os.environ.get("APP_PASSWORD", "")
-    if not expected or st.session_state.get("signed_in"):
-        return True
-    st.title("BALANSE")
-    st.caption("Inventory risk and decision support")
-    with st.form("sign-in"):
-        entered = st.text_input("Password", type="password")
-        if st.form_submit_button("Sign in", type="primary"):
-            if hmac.compare_digest(entered, expected):
-                st.session_state["signed_in"] = True
-                st.rerun()
-            st.error("That password is not correct.")
-    return False
+st.session_state["_booted"] = True
 
 
 def main() -> None:
-    if not password_gate():
+    # Nobody reaches a page before signing in: until then the app is only the sign-in screens
+    if session.member() is None:
+        loading.hide(loader)
+    if views_auth.gate() is None:
         return
 
     pages = {
@@ -69,9 +66,16 @@ def main() -> None:
     })
 
     try:
+        # The first load after opening the app or signing in (signing out clears the flag)
+        if "_ready" not in st.session_state:
+            loading.show(loader)
+            ui.load()
+            st.session_state["_ready"] = True
+        loading.hide(loader)
         ui.sidebar()
         navigation.run()
     except StorageError as problem:
+        loading.hide(loader, hold=False)
         st.error(f"The data could not be read or saved. {problem}")
         st.caption("Check your internet connection and the Supabase settings in .env, then use the button below.")
         if st.button("Try again"):

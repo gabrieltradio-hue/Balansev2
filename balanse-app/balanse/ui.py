@@ -16,9 +16,9 @@ from html import escape
 
 import streamlit as st
 
-from . import demo_data, services
+from . import services, session
 from .engine import OPTIMAL, NO_SALES, OVERSTOCK, STOCKOUT, UNDERSTOCK, fmt
-from .repository import Repository, StorageError, get_repository
+from .repository import Repository, StorageError
 
 DECISION_NOTE = "Balanse supports your decision. It does not place orders or change stock."
 
@@ -90,6 +90,32 @@ a { color:var(--accent); }
 [data-testid="stSidebar"] [data-testid="stSelectbox"] button, [data-testid="stSidebar"] [data-testid="stSelectbox"] svg { color:#C9D3E0 !important; fill:#C9D3E0 !important; }
 [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] .stButton > button[kind="primary"] { background:#2F6FE0; border-color:#2F6FE0; }
 .bal-store-error { color:#FFB4A6; font-size:13px; margin-top:.3rem; }
+/* Settings > Team */
+.bal-joincode { font-size:13px; color:var(--text2); }
+.bal-joincode b { font:600 20px/1.2 var(--mono); letter-spacing:.12em; color:#0F1B2D; margin-left:8px; }
+.bal-person { display:grid; gap:1px; line-height:1.35; }
+.bal-person b { font-weight:500; } .bal-person span { font-size:12px; color:var(--muted); }
+.bal-role { font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--text2); }
+/* signed-in person and Sign out, pinned to the bottom of the sidebar */
+[data-testid="stSidebarContent"] { display:flex; flex-direction:column; }
+/* The sidebar stacks: header, page menu, then our own content (moved above the menu). To put the account block
+   BELOW the menu, our content's wrappers are unboxed (display:contents) so each piece can be ordered on its own:
+   logo and store picker above the menu, the account block after it, pushed to the bottom when there is room.
+   It follows the menu rather than being pinned to the window, so it never covers the menu in a short window. */
+[data-testid="stSidebarUserContent"], [data-testid="stSidebarUserContent"] > div, [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] { display:contents !important; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > div { order:-1; margin-bottom:.6rem; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > div:first-child { margin-top:1.5rem; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > div:has(.st-key-bal-account) { order:1; margin:auto 0 0; padding:1rem 0; }
+.st-key-bal-account { padding:12px 0 0; border-top:1px solid rgba(255,255,255,.10); gap:.7rem; }
+.st-key-bal-account [data-testid="stMarkdownContainer"] { margin-bottom:0 !important; }
+.bal-who { display:grid; gap:3px; font-size:13px; color:#C9D3E0; line-height:1.35; min-width:0; }
+.bal-who b { color:#FFFFFF; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bal-who .biz { display:flex; align-items:center; gap:8px; font-size:12px; color:#8FA3C0; min-width:0; }
+.bal-who .role { font-style:normal; font-size:10.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:#C9D3E0;
+  border:1px solid rgba(255,255,255,.18); border-radius:4px; padding:1px 6px; flex:none; }
+.st-key-bal-account .stButton > button { background:transparent; border:1px solid rgba(255,255,255,.18); color:#C9D3E0; }
+.st-key-bal-account .stButton > button:hover { border-color:rgba(255,255,255,.4); color:#FFFFFF; }
+.st-key-bal-account .stButton > button p { color:inherit !important; }
 [data-testid="stSidebarNav"] a, [data-testid="stSidebarNav"] a * { color:#C9D3E0 !important; fill:#C9D3E0 !important; }
 [data-testid="stSidebarNav"] a[aria-current="page"] { background:#2F6FE0 !important; border-radius:6px; }
 [data-testid="stSidebarNav"] a[aria-current="page"], [data-testid="stSidebarNav"] a[aria-current="page"] * { color:#FFFFFF !important; fill:#FFFFFF !important; }
@@ -114,8 +140,8 @@ a { color:var(--accent); }
 [data-testid="stExpander"] summary { padding-left:0; }
 .stDataFrame, [data-testid="stTable"] table { font-size:13px; }
 
-/* demo banner and footer */
-.bal-demo { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:#0F1B2D; padding:6px 0; margin-bottom:.4rem; }
+/* store name above the title, and footer */
+.bal-storename { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:#0F1B2D; padding:6px 0; margin-bottom:.4rem; }
 .bal-foot { margin-top:2rem; padding-top:.7rem; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
 .bal-sub { color:#0F1B2D; font-weight:500; margin:-.2rem 0 .5rem; }
 
@@ -306,9 +332,14 @@ table.bal tbody tr:not(.grp):hover td { background:#F1F5F2; }
 
 
 # ---------------------------------------------------------------- data
-@st.cache_resource(show_spinner=False)
 def _repo_resource() -> Repository:
-    return get_repository()
+    """This session's storage: the signed-in person's business online (one connection per person), or the local file."""
+    if "_repo" not in st.session_state:
+        st.session_state["_repo"] = session.repository()
+    return st.session_state["_repo"]
+
+
+_repo_resource.clear = lambda: st.session_state.pop("_repo", None)
 
 
 # ---------------------------------------------------------------- stores
@@ -388,7 +419,8 @@ def sidebar() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
     here = current_store()
     names = {s["id"]: s["name"] for s in stores()}
-    options = [*names, NEW_STORE]
+    owner = session.is_owner()
+    options = [*names, NEW_STORE] if owner else list(names)     # only the owner adds stores
     if st.session_state.get("store_pick") not in options:
         st.session_state["store_pick"] = here["id"]
     with st.sidebar:
@@ -401,6 +433,23 @@ def sidebar() -> None:
             st.button("Create store", key="create-store", type="primary", use_container_width=True, on_click=_on_create_store)
             if st.session_state.get("_store_error"):
                 st.markdown(f'<div class="bal-store-error">{escape(st.session_state["_store_error"])}</div>', unsafe_allow_html=True)
+        _account_footer()
+
+
+def _account_footer() -> None:
+    """Who is signed in, and Sign out, at the bottom of the sidebar (not in the single-computer mode)."""
+    if session.mode() == "local":
+        return
+    me = session.member()
+    if me is None:
+        return
+    with st.container(key="bal-account"):
+        role = "Owner" if me.is_owner else "Staff"
+        st.markdown(f'<div class="bal-who"><b>{escape(me.display_name or me.email)}</b>'
+                    f'<span class="biz">{escape(me.business_name)}<i class="role">{role}</i></span></div>', unsafe_allow_html=True)
+        if st.button("Sign out", key="sign-out", icon=":material/logout:", use_container_width=True):
+            session.sign_out()
+            st.rerun()
 
 
 def load() -> dict:
@@ -623,14 +672,12 @@ def review_row(r: dict, s, key: str, *, buttons: bool = True) -> None:
 
 # ---------------------------------------------------------------- page furniture
 def page_header(title: str | None, caption: str = "", actions: list | None = None) -> dict:
-    """Styles, demo banner, title and pending messages. Returns the loaded data.
+    """Styles, store name, title and pending messages. Returns the loaded data.
     actions: [(label, page_key, primary)] shown as buttons on the right of the title."""
     st.markdown(CSS, unsafe_allow_html=True)
     data = load()
     label = current_store()["name"]
-    if services.has_demo_data(data["products"]):
-        label += f" {demo_data.LABEL}"
-    st.markdown(f'<div class="bal-demo">{escape(label)}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="bal-storename">{escape(label)}</div>', unsafe_allow_html=True)
     if title:
         if actions:
             columns = st.columns([5] + [1.4] * len(actions), vertical_alignment="center")
@@ -651,6 +698,6 @@ def decision_note() -> None:
 
 
 def empty_state() -> None:
-    st.info("No products yet. Go to **Data Input** to add a product, import a CSV file, or load the demonstration data.")
+    st.info("No products yet. Go to **Data Input** to add a product or import a CSV file.")
     if st.button("Open Data Input", type="primary"):
         go("data_input")
