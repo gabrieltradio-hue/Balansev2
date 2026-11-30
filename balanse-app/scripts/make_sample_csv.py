@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from balanse import demo_data  # noqa: E402
+from tests import demo_fixture as demo_data  # noqa: E402   (made-up test products; not part of the app)
 
 OUT = Path(__file__).resolve().parents[1] / "sample_data"
 KEEP = 8          # products to include

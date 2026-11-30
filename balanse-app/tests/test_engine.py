@@ -3,9 +3,10 @@ from datetime import date, timedelta
 
 import pytest
 
-from balanse import demo_data, engine
+from balanse import engine
 from balanse.engine import OPTIMAL, NO_SALES, OVERSTOCK, STOCKOUT, UNDERSTOCK, Settings, analyze_product
 
+from . import demo_fixture as demo_data          # made-up test products with a hand-worked answer key
 from .cases import CASES, TODAY, expand_sales
 
 
@@ -126,7 +127,7 @@ def test_sorting_most_urgent_first():
     assert results[0]["status"] == STOCKOUT
 
 
-def test_demo_data_matches_its_answer_key():
+def test_fixture_products_match_their_answer_key():
     data = demo_data.build(TODAY)
     ids = {p["name"]: i for i, p in enumerate(data["products"])}
     products = [dict(p, id=ids[p["name"]], created_on=date.fromisoformat(p["created_at"][:10])) for p in data["products"]]

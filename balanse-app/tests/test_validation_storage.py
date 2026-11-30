@@ -1,14 +1,15 @@
-"""Input checks, CSV imports, both storage back ends, alerts and demonstration data."""
+"""Input checks, CSV imports, both storage back ends and alerts."""
 import io
 from datetime import date, timedelta
 
 import pandas as pd
 import pytest
 
-from balanse import demo_data, services, validation
+from balanse import services, validation
 from balanse.engine import OPTIMAL, STOCKOUT, UNDERSTOCK, Settings
 from balanse.repository import LocalRepository, StorageError, SupabaseRepository, get_repository
 
+from . import demo_fixture as demo_data          # made-up test products (not part of the app)
 from .cases import TODAY
 from .fake_supabase import BrokenSupabase, FakeSupabase
 
@@ -252,7 +253,7 @@ def test_results_recalculate_when_data_changes(repo):
 
 
 def test_alerts_and_mark_as_reviewed(repo):
-    assert services.load_demo_data(repo, TODAY) == []
+    demo_data.load_into(repo, TODAY)
     data = services.load_everything(repo, TODAY)
     alerts = data["alerts"]
     assert len(alerts) == sum(1 for r in data["results"] if r["status"] != OPTIMAL) == 8
@@ -275,31 +276,15 @@ def test_alerts_and_mark_as_reviewed(repo):
 
 
 def test_alert_is_removed_when_a_product_becomes_optimal(repo):
-    services.load_demo_data(repo, TODAY)
+    demo_data.load_into(repo, TODAY)
     cola = next(p for p in repo.list_products() if p["name"].startswith("Demo Cola"))
     repo.update_product(cola["id"], {"current_stock": 120})                          # 120 / 8 = 15 days -> Optimal
     alerts = services.load_everything(repo, TODAY)["alerts"]
     assert cola["id"] not in {a["product_id"] for a in alerts}
 
 
-def test_demo_data_is_labelled_separate_and_removable(repo):
-    assert services.load_demo_data(repo, TODAY) == []
-    products = repo.list_products()
-    assert len(products) == len(demo_data.PRODUCTS) and all(p["is_demo"] for p in products)
-    assert "already loaded" in services.load_demo_data(repo, TODAY)[0]
-    assert services.clear_demo_data(repo) == len(demo_data.PRODUCTS)
-    assert repo.list_products() == [] and repo.list_sales() == [] and repo.list_inventory_records() == [] and repo.list_alerts() == []
-    services.add_products(repo, [validation.validate_product(GOOD)[0]], TODAY)       # a real product
-    problems = services.load_demo_data(repo, TODAY)
-    assert problems and "not mixed" in problems[0] and len(repo.list_products()) == 1
-
-
-def test_demo_category_can_be_changed():
-    assert {p["category"] for p in demo_data.build(TODAY, "Canned goods")["products"]} == {"Canned goods"}
-
-
 def test_deleting_a_product_removes_its_records(repo):
-    services.load_demo_data(repo, TODAY)
+    demo_data.load_into(repo, TODAY)
     cola = next(p for p in repo.list_products() if p["name"].startswith("Demo Cola"))
     services.delete_product(repo, cola["id"])
     assert repo.list_sales(cola["id"]) == [] and repo.list_inventory_records(cola["id"]) == []
@@ -376,15 +361,14 @@ def test_deleting_a_store_removes_only_its_data_and_the_last_store_stays(repo):
         repo.delete_store(main)
 
 
-def test_demo_data_clear_only_touches_the_open_store(repo):
-    services.load_demo_data(repo, TODAY)
-    other = repo.create_store("Branch 2")
-    repo.use_store(other["id"])
-    services.load_demo_data(repo, TODAY)
-    repo.delete_demo_products()
-    assert repo.list_products() == []
-    repo.use_store(repo.list_stores()[0]["id"])
-    assert len(repo.list_products()) > 0
+def test_demonstration_products_left_in_an_older_file_are_removed(tmp_path):
+    path = str(tmp_path / "older.db")
+    repo = LocalRepository(path)
+    services.add_products(repo, [validation.validate_product(GOOD)[0]], TODAY)          # a real product
+    repo.insert_products([dict(validation.validate_product(dict(GOOD, name="Old Demo Cola"))[0])], is_demo=True)
+    assert len(repo.list_products()) == 2
+    reopened = LocalRepository(path)                                                     # the app opens the file again
+    assert [p["name"] for p in reopened.list_products()] == ["Demo Tea"]
 
 
 def test_an_older_local_file_is_moved_into_main_store(tmp_path):

@@ -1,11 +1,12 @@
-"""DEMONSTRATION DATA: NOT REAL BUSINESS RECORDS.
+"""TEST FIXTURE: made-up products for the automated tests. Not part of the app.
 
-A small, completely made-up data set for showing and testing BALANSE. The
+BALANSE no longer ships demonstration data. This made-up data set is kept here because its hand-worked
+answer key (EXPECTED_STATUS) checks the status calculations end to end. A small, completely made-up data set. The
 products, quantities, costs and sales are invented. Nothing here comes from a
 real company or from the key informant interviews.
 
 All products belong to ONE category, as the paper requires. The category name
-can be changed (DEMO_CATEGORY in .env) because the paper says the final
+can be passed to build() because the paper says the final
 category will be chosen from the interviews; the made-up product names below
 are drinks and should be replaced when that category is decided.
 
@@ -19,13 +20,11 @@ EXPECTED_STATUS is the hand-worked answer key for the DEFAULT settings
 """
 from __future__ import annotations
 
-import os
 from datetime import date, timedelta
 from typing import Optional
 
-from .engine import OPTIMAL, NO_SALES, OVERSTOCK, STOCKOUT, UNDERSTOCK
+from balanse.engine import OPTIMAL, NO_SALES, OVERSTOCK, STOCKOUT, UNDERSTOCK
 
-LABEL = "DEMONSTRATION DATA"
 DEFAULT_CATEGORY = "Beverages"
 HISTORY_DAYS = 60
 
@@ -112,7 +111,7 @@ def _stock_history(current: float, sales: dict[date, float], pattern: tuple, as_
 def build(as_of: Optional[date] = None, category: Optional[str] = None) -> dict:
     """Return {"products": [...], "sales": [...], "stock_records": [...]} keyed by product name."""
     as_of = as_of or date.today()
-    category = (category or os.environ.get("DEMO_CATEGORY") or DEFAULT_CATEGORY).strip() or DEFAULT_CATEGORY
+    category = (category or DEFAULT_CATEGORY).strip() or DEFAULT_CATEGORY
     products, sales_rows, stock_rows = [], [], []
     for name, stock, cost, lead, pattern, _status, _working in PRODUCTS:
         history = 5 if pattern[0] == "new" else HISTORY_DAYS
@@ -125,3 +124,13 @@ def build(as_of: Optional[date] = None, category: Optional[str] = None) -> dict:
         for day, qty in sorted(_stock_history(stock, sales, pattern, as_of, first_day).items()):
             stock_rows.append({"name": name, "record_date": day, "stock_quantity": float(qty)})
     return {"products": products, "sales": sales_rows, "stock_records": stock_rows}
+
+
+def load_into(repo, as_of: Optional[date] = None, category: Optional[str] = None) -> list[dict]:
+    """Save the fixture into a repository's open store (for tests). Returns the saved products."""
+    data = build(as_of or date.today(), category)
+    saved = repo.insert_products(data["products"])
+    ids = {p["name"]: p["id"] for p in saved}
+    repo.insert_sales([dict(s, product_id=ids[s["name"]]) for s in data["sales"]])
+    repo.upsert_inventory_records([dict(r, product_id=ids[r["name"]]) for r in data["stock_records"]])
+    return saved

@@ -1,7 +1,7 @@
 // End-to-end check of the running app in a real browser (Chromium via Playwright).
-// Start the app first:  streamlit run app.py --server.port 8765
-// Then:                 node tests/browser_check.js [output-folder]
-// It expects an EMPTY database at the start (use a fresh BALANSE_LOCAL_DB file).
+// Prepare a database with the made-up test products:  python tests/prepare_browser_db.py check.db
+// Start the app on it:   set BALANSE_LOCAL_DB=check.db  then  streamlit run app.py --server.port 8765
+// Then:                  node tests/browser_check.js [output-folder]
 const { chromium } = require('playwright');
 const path = require('path');
 const BASE = process.env.BALANSE_URL || 'http://localhost:8765';
@@ -26,16 +26,13 @@ const ok = (name, pass, info) => { R.push((pass ? 'PASS ' : 'FAIL ') + name + (i
   const text = async () => (await page.locator('[data-testid="stMain"]').innerText()).toLowerCase();   // text-transform makes some headings upper case
   const shot = async (name) => page.screenshot({ path: path.join(OUT, name + '.png'), fullPage: true });
 
-  // 1. empty start
+  // 1. the app opens on the prepared test products
   await open('');
-  ok('empty dashboard explains what to do', (await text()).includes('no products yet') && await noError());
+  ok('dashboard opens with the test products', await noError() && !(await text()).includes('no products yet'));
 
-  // 2. load demonstration data
+  // 2. there is no demonstration data option any more
   await open('data-input');
-  await page.getByRole('tab', { name: 'Demonstration data' }).click();
-  await page.getByRole('button', { name: 'Load demonstration data' }).click();
-  await settle();
-  ok('demonstration data loads and is labelled', (await text()).includes('demonstration data: not real business records') && await noError());
+  ok('no demonstration data in the app', (await page.getByRole('tab', { name: 'Demonstration data' }).count()) === 0 && !(await text()).includes('demonstration'));
 
   // 3. every page opens without an exception, within 10 seconds
   const pages = [['', 'Dashboard'], ['inventory', 'Inventory'], ['stock-alerts', 'Stock Alerts'], ['reorder', 'Reorder Recommendations'],
@@ -104,13 +101,6 @@ const ok = (name, pass, info) => { R.push((pass ? 'PASS ' : 'FAIL ') + name + (i
   await open('price-market');
   body = await text();
   ok('price market is a placeholder only', body.includes('coming soon') && body.includes('under development') && body.includes('specialist or economist') && (await page.locator('input, textarea').count()) === 0);
-
-  // 11. real entries are blocked while demo data is loaded; then clear it
-  await open('data-input');
-  ok('own entries are kept apart from demonstration data', (await text()).includes('clear the demonstration data') && await page.getByRole('button', { name: 'Save product' }).isDisabled());
-  await page.getByRole('tab', { name: 'Demonstration data' }).click();
-  await page.getByRole('button', { name: 'Clear demonstration data' }).click(); await settle();
-  ok('demonstration data can be cleared', (await text()).includes('demonstration data cleared'));
 
   // 12. manual product entry: errors, then success
   await open('data-input');

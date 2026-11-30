@@ -53,4 +53,4 @@ Settings unless stated: sales period 30 days, buffer 3 days, maximum 30 days, ta
 | V08 | Target days of 0 (scenario 14) | target days of supply = 0 | Not saved: "Target days of supply must be at least 1." | Not saved: "Target days of supply must be at least 1." | PASS |
 | V09 | Limits overlap for a product | max days of supply = 20 | Not saved: "These limits overlap" | Not saved: "These limits overlap for 1 product(s). For example, 'Long lead item' has a lead time of 20" | PASS |
 
-The full automated suite (`python -m pytest tests`) and the browser check (`node tests/browser_check.js`) cover more than this log: CSV imports, both storage back ends, alerts, demonstration data and every screen.
+The full automated suite (`python -m pytest tests`) and the browser check (`node tests/browser_check.js`) cover more than this log: CSV imports, both storage back ends, alerts and every screen.

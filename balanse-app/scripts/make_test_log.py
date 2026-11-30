@@ -115,7 +115,7 @@ def main() -> int:
         *vlines,
         "",
         "The full automated suite (`python -m pytest tests`) and the browser check (`node tests/browser_check.js`) "
-        "cover more than this log: CSV imports, both storage back ends, alerts, demonstration data and every screen.",
+        "cover more than this log: CSV imports, both storage back ends, alerts and every screen.",
         "",
     ]
     (ROOT / "docs" / "TEST_LOG.md").write_text("\n".join(out), encoding="utf-8")

@@ -8,7 +8,7 @@ BALANSE is a Python + Streamlit inventory risk and decision-support prototype fo
 2. In this folder, run `pip install -r requirements.txt`.
 3. Run `streamlit run app.py`, then open http://localhost:8501.
 
-The database file (`balanse_local.db`) is created on first run and starts empty. Use **Data Input → Demonstration data** to load the sample set. Without Supabase credentials the app uses that local file.
+The database file (`balanse_local.db`) is created on first run and starts empty; there is no demonstration data in the app. Add products in **Data Input**, or import the sample CSV files in `sample_data/`. Without Supabase credentials the app uses that local file.
 
 The desktop-window launcher `run_balanse.py` needs the `pywebview` package, which is not in `requirements.txt`. The plain `streamlit run app.py` route does not need it.
 
@@ -20,10 +20,10 @@ The desktop-window launcher `run_balanse.py` needs the `pywebview` package, whic
 - `balanse/repository.py`: storage. Supabase if credentials are set, otherwise local SQLite (`BALANSE_LOCAL_DB` env var, default `balanse_local.db`).
 - `balanse/services.py`: load and analyse, save, import, alerts, delete product (cascades to its sales, stock records and alerts).
 - `balanse/views_overview.py`: Dashboard, Inventory, Stock Alerts, Reorder.
-- `balanse/views_products.py`: Product Details, Sales History, Data Input (CSV import, demonstration tab).
+- `balanse/views_products.py`: Product Details, Sales History, Data Input (forms and CSV import).
 - `balanse/views_misc.py`: Settings (including stores), Price Market (placeholder).
 - `balanse/ui.py`: all CSS and shared components.
-- `balanse/demo_data.py`: 14 generated "Demo" products plus a hand-worked answer key.
+- `tests/demo_fixture.py`: 14 made-up test products plus a hand-worked answer key (tests only, not in the app).
 - `docs/FORMULAS.md`: formulas and status precedence.
 - `tests/`: automated tests. Run `python -m pytest tests`.
 - `run_balanse.py`, `build_installer.bat`, `installer.iss`: packaging into a Windows desktop app and setup file.

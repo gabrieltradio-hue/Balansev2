@@ -1,16 +1,26 @@
 """A tiny in-memory stand-in for the Supabase client.
 
-It copies only the calls SupabaseRepository makes (select / eq / order / range,
-insert, update, delete, upsert) and the constraints in sql/schema.sql that the
-app relies on (unique product name, one alert per product, one stock record per
-product and date, delete cascades). It lets the Supabase code path be tested
-without a real project. It is NOT a substitute for testing against Supabase.
+It copies only the calls Balanse makes: table queries (select / eq / order / range, insert, update,
+delete, upsert), the sign-in calls (sign up, confirm with an emailed code, sign in, reset the password,
+sign out) and the account functions in sql/schema.sql (create_business, join_business, my_membership,
+new_join_code, remove_member). It also copies the constraints the app relies on and the main security
+rules: a signed-in person only sees their own business's stores, and staff cannot add, rename or delete
+stores, change settings, delete products or remove sales records.
+
+Several clients can share one FakeBackend, like several devices using one Supabase project.
+It lets the Supabase code paths be tested without a real project. It is NOT a substitute for testing
+against Supabase: the real rules are SQL in sql/schema.sql and only Supabase runs them.
 """
+import itertools
+import uuid
 from types import SimpleNamespace
 
-UNIQUE = {"products": ["store_id", "name"], "stores": ["name"], "store_settings": ["store_id"], "alerts": ["product_id"], "inventory_records": ["product_id", "record_date"],
-          "user_settings": ["id"]}
+UNIQUE = {"products": ["store_id", "name"], "stores": ["business_id", "name"], "store_settings": ["store_id"], "alerts": ["product_id"],
+          "inventory_records": ["product_id", "record_date"], "user_settings": ["id"]}
 CHILDREN = ["sales_records", "inventory_records", "alerts"]
+OWNER_ONLY = {("stores", "insert"), ("stores", "update"), ("stores", "delete"), ("store_settings", "insert"), ("store_settings", "upsert"),
+              ("store_settings", "update"), ("products", "delete"), ("sales_records", "delete"), ("inventory_records", "delete")}
+RLS_ERROR = "new row violates row-level security policy"
 
 
 class FakeError(Exception):
@@ -19,9 +29,26 @@ class FakeError(Exception):
         self.message = message
 
 
+class FakeBackend:
+    """The shared "project": tables, accounts and the codes that would have been emailed."""
+
+    def __init__(self, confirm_email: bool = True):
+        self.tables, self.next_id = {}, 0
+        self.users = {}            # email -> {"id", "password", "confirmed", "display_name"}
+        self.outbox = {}           # email -> the latest 6-digit code "sent" by email
+        self.confirm_email = confirm_email
+        self._codes = itertools.count(481200)
+
+    def send_code(self, email):
+        self.outbox[email] = str(next(self._codes))[-6:]
+
+    def member(self, user_id):
+        return next((m for m in self.tables.get("members", []) if m["user_id"] == user_id), None)
+
+
 class Query:
-    def __init__(self, db, table):
-        self.db, self.table = db, table
+    def __init__(self, client, table):
+        self.client, self.db, self.table = client, client.db, table
         self.action, self.payload, self.filters, self.orders, self.window, self.conflict = "select", None, [], [], None, None
 
     def select(self, _columns="*"):
@@ -56,13 +83,27 @@ class Query:
         self.window = (start, end)
         return self
 
+    def _visible(self, row):
+        """The row-level rules that matter for Balanse: each business sees only its own stores and members."""
+        me = self.client.membership_row()
+        if me is None:
+            return self.client.user is None          # tests without sign-in see everything; signed in without a business: nothing
+        if self.table in ("stores", "members"):
+            return row.get("business_id") == me["business_id"]
+        if self.table == "businesses":
+            return row.get("id") == me["business_id"]
+        return True
+
     def _match(self, row):
-        return all(row.get(c) == v for c, v in self.filters)
+        return self._visible(row) and all(row.get(c) == v for c, v in self.filters)
 
     def _key(self, row, columns):
         return tuple(str(row.get(c)).lower() if c == "name" else row.get(c) for c in columns)
 
     def execute(self):
+        me = self.client.membership_row()
+        if me is not None and me["role"] != "owner" and (self.table, self.action) in OWNER_ONLY:
+            raise FakeError(RLS_ERROR)
         rows = self.db.tables.setdefault(self.table, [])
         if self.action == "select":
             found = [dict(r) for r in rows if self._match(r)]
@@ -76,6 +117,8 @@ class Query:
             out = []
             for item in payload:
                 item = dict(item)
+                if self.table == "stores" and "business_id" not in item and me is not None:
+                    item["business_id"] = me["business_id"]          # the column default: the signed-in person's business
                 columns = self.conflict.split(",") if self.conflict else UNIQUE.get(self.table)
                 clash = next((r for r in rows if columns and self._key(r, columns) == self._key(item, columns)), None)
                 if clash is not None and self.action == "insert":
@@ -116,12 +159,150 @@ class Query:
         raise FakeError("unsupported")
 
 
+class FakeAuth:
+    """supabase.auth: email and password accounts, with 6-digit codes "emailed" into backend.outbox."""
+
+    def __init__(self, client):
+        self.client = client
+
+    @property
+    def db(self):
+        return self.client.db
+
+    def sign_up(self, credentials):
+        email, password = credentials["email"].lower(), credentials["password"]
+        if len(password) < 6:
+            raise FakeError("Password should be at least 6 characters.")
+        if email in self.db.users:
+            # Supabase answers with a user that has no identities, so it does not reveal who has an account
+            return SimpleNamespace(user=SimpleNamespace(id=self.db.users[email]["id"], email=email, identities=[]), session=None)
+        name = credentials.get("options", {}).get("data", {}).get("display_name", "")
+        self.db.users[email] = {"id": str(uuid.uuid4()), "password": password, "confirmed": not self.db.confirm_email, "display_name": name}
+        user = SimpleNamespace(id=self.db.users[email]["id"], email=email, identities=[{"provider": "email"}])
+        if self.db.confirm_email:
+            self.db.send_code(email)
+            return SimpleNamespace(user=user, session=None)
+        self.client.user = self.db.users[email] | {"email": email}
+        return SimpleNamespace(user=user, session=SimpleNamespace(access_token="fake"))
+
+    def verify_otp(self, params):
+        email, token = params["email"].lower(), params["token"]
+        if email not in self.db.users or self.db.outbox.get(email) != token:
+            raise FakeError("Token has expired or is invalid")
+        self.db.outbox.pop(email)
+        self.db.users[email]["confirmed"] = True
+        self.client.user = self.db.users[email] | {"email": email}
+        return SimpleNamespace(user=SimpleNamespace(id=self.db.users[email]["id"], email=email), session=SimpleNamespace(access_token="fake"))
+
+    def sign_in_with_password(self, credentials):
+        email = credentials["email"].lower()
+        account = self.db.users.get(email)
+        if account is None or account["password"] != credentials["password"]:
+            raise FakeError("Invalid login credentials")
+        if not account["confirmed"]:
+            raise FakeError("Email not confirmed")
+        self.client.user = account | {"email": email}
+        return SimpleNamespace(user=SimpleNamespace(id=account["id"], email=email), session=SimpleNamespace(access_token="fake"))
+
+    def reset_password_for_email(self, email, options=None):
+        if email.lower() in self.db.users:          # silent either way, as Supabase is
+            self.db.send_code(email.lower())
+
+    def update_user(self, attributes):
+        if self.client.user is None:
+            raise FakeError("Auth session missing!")
+        account = self.db.users[self.client.user["email"]]
+        if "password" in attributes:
+            account["password"] = attributes["password"]
+        return SimpleNamespace(user=SimpleNamespace(id=account["id"], email=self.client.user["email"]))
+
+    def get_user(self):
+        u = self.client.user
+        return SimpleNamespace(user=SimpleNamespace(id=u["id"], email=u["email"]) if u else None)
+
+    def sign_out(self):
+        self.client.user = None
+
+
+class RpcCall:
+    def __init__(self, client, name, params):
+        self.client, self.name, self.params = client, name, params or {}
+
+    def execute(self):
+        c, db = self.client, self.client.db
+        if c.user is None:
+            raise FakeError("Sign in first.")
+        me = c.membership_row()
+        members, businesses = db.tables.setdefault("members", []), db.tables.setdefault("businesses", [])
+        if self.name in ("create_business", "join_business") and me is not None:
+            raise FakeError("This account already belongs to a business.")
+        if self.name == "create_business":
+            if not (self.params.get("business_name") or "").strip():
+                raise FakeError("Enter the business name.")
+            db.next_id += 1
+            biz = {"id": db.next_id, "name": self.params["business_name"].strip(), "join_code": uuid.uuid4().hex[:8].upper()}
+            businesses.append(biz)
+            members.append({"user_id": c.user["id"], "business_id": biz["id"], "role": "owner",
+                            "display_name": self.params.get("display_name", ""), "email": c.user["email"], "created_at": len(members)})
+            db.next_id += 1
+            db.tables.setdefault("stores", []).append({"id": db.next_id, "name": "Main store", "business_id": biz["id"], "created_at": None})
+            return SimpleNamespace(data={"business_id": biz["id"], "business_name": biz["name"], "role": "owner"})
+        if self.name == "join_business":
+            biz = next((b for b in businesses if b["join_code"] == str(self.params.get("code", "")).strip().upper()), None)
+            if biz is None:
+                raise FakeError("That join code is not right. Ask the owner for the current code.")
+            members.append({"user_id": c.user["id"], "business_id": biz["id"], "role": "staff",
+                            "display_name": self.params.get("display_name", ""), "email": c.user["email"], "created_at": len(members)})
+            return SimpleNamespace(data={"business_id": biz["id"], "business_name": biz["name"], "role": "staff"})
+        if self.name == "my_membership":
+            if me is None:
+                return SimpleNamespace(data=None)
+            biz = next(b for b in businesses if b["id"] == me["business_id"])
+            return SimpleNamespace(data={"business_id": biz["id"], "business_name": biz["name"], "role": me["role"],
+                                         "display_name": me["display_name"], "email": me["email"],
+                                         "join_code": biz["join_code"] if me["role"] == "owner" else None})
+        if self.name == "new_join_code":
+            if me is None or me["role"] != "owner":
+                raise FakeError("Only the owner can change the join code.")
+            biz = next(b for b in businesses if b["id"] == me["business_id"])
+            biz["join_code"] = uuid.uuid4().hex[:8].upper()
+            return SimpleNamespace(data=biz["join_code"])
+        if self.name == "remove_member":
+            if me is None or me["role"] != "owner":
+                raise FakeError("Only the owner can remove people.")
+            if self.params["member"] == c.user["id"]:
+                raise FakeError("The owner cannot remove their own account.")
+            db.tables["members"] = [m for m in members if not (m["user_id"] == self.params["member"] and m["business_id"] == me["business_id"]
+                                                               and m["role"] == "staff")]
+            return SimpleNamespace(data=None)
+        raise FakeError(f"function {self.name} does not exist")
+
+
 class FakeSupabase:
-    def __init__(self):
-        self.tables, self.next_id = {}, 0
+    """One client (one device's connection). Pass the same FakeBackend to several clients to share a project."""
+
+    def __init__(self, backend: FakeBackend = None):
+        self.db = backend or FakeBackend()
+        self.user = None
+        self.auth = FakeAuth(self)
+
+    def membership_row(self):
+        return self.db.member(self.user["id"]) if self.user else None
 
     def table(self, name):
         return Query(self, name)
+
+    def rpc(self, name, params=None):
+        return RpcCall(self, name, params)
+
+    # older tests read these directly
+    @property
+    def tables(self):
+        return self.db.tables
+
+    @property
+    def next_id(self):
+        return self.db.next_id
 
 
 class BrokenSupabase:

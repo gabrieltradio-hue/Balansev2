@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from typing import Iterable, Optional
 
@@ -60,6 +61,15 @@ class Repository:
     """
     backend = "none"
     store_id: Optional[int] = None
+
+    @contextmanager
+    def one_load(self):
+        """Wraps one full read of a store, so a back end may avoid asking for the same thing twice."""
+        yield
+
+    def upsert_alerts(self, alerts: list[dict]) -> None:
+        for alert in alerts:
+            self.upsert_alert(alert)
 
     @staticmethod
     def _clean_store_name(name: str) -> str:
@@ -191,6 +201,9 @@ class LocalRepository(Repository):
             self._db.executescript(LOCAL_SCHEMA)
             self._db.commit()
             self._upgrade()
+            # Demonstration data is no longer part of the app; remove any left in an older database
+            self._db.execute("delete from products where is_demo = 1")
+            self._db.commit()
         except sqlite3.Error as exc:
             raise StorageError(f"The local data file could not be opened ({exc}).") from exc
         last = self._meta("last_store")
@@ -330,9 +343,6 @@ class LocalRepository(Repository):
     def delete_product(self, product_id) -> None:
         self._run("delete from products where id = ?", [product_id])
 
-    def delete_demo_products(self) -> int:
-        return self._run("delete from products where is_demo = 1 and store_id = ?", [self.store_id]).rowcount
-
     # -- sales
     def list_sales(self, product_id=None) -> list[dict]:
         if product_id is None:
@@ -409,6 +419,15 @@ class SupabaseRepository(Repository):
     def __init__(self, client):
         self._client = client
         self.store_id = None
+        self._load_ids = None      # during one_load: the product ids of the current store, once read
+
+    @contextmanager
+    def one_load(self):
+        self._load_ids = {}
+        try:
+            yield
+        finally:
+            self._load_ids = None
 
     # -- stores
     def list_stores(self) -> list[dict]:
@@ -450,6 +469,8 @@ class SupabaseRepository(Repository):
             self._sid()
 
     def _store_product_ids(self) -> set:
+        if self._load_ids and self._sid() in self._load_ids:
+            return self._load_ids[self._sid()]
         return {p["id"] for p in self.list_products()}
 
     # -- helpers
@@ -477,6 +498,8 @@ class SupabaseRepository(Repository):
     # -- products
     def list_products(self) -> list[dict]:
         rows = [self._product(r) for r in self._all("products", "name", {"store_id": self._sid()})]
+        if self._load_ids is not None:
+            self._load_ids[self._sid()] = {r["id"] for r in rows}
         return sorted(rows, key=lambda r: r["name"].lower())
 
     def insert_products(self, products: list[dict], is_demo: bool = False) -> list[dict]:
@@ -500,10 +523,6 @@ class SupabaseRepository(Repository):
 
     def delete_product(self, product_id) -> None:
         self._do(lambda: self._client.table("products").delete().eq("id", product_id).execute(), "delete the product")
-
-    def delete_demo_products(self) -> int:
-        return len(self._do(lambda: self._client.table("products").delete().eq("is_demo", True).eq("store_id", self._sid()).execute(),
-                            "clear the demonstration data"))
 
     # -- sales
     def list_sales(self, product_id=None) -> list[dict]:
@@ -551,11 +570,17 @@ class SupabaseRepository(Repository):
         return [self._alert(r) for r in self._all("alerts", "id") if r["product_id"] in ids]
 
     def upsert_alert(self, alert: dict) -> None:
-        payload = {"product_id": alert["product_id"], "classification": alert["classification"],
-                   "explanation": alert["explanation"], "suggested_action": alert["suggested_action"],
-                   "reviewed": bool(alert.get("reviewed")), "reviewed_at": alert.get("reviewed_at"),
-                   "created_at": alert.get("created_at") or _now()}
-        self._do(lambda: self._client.table("alerts").upsert(payload, on_conflict="product_id").execute(), "save the alert")
+        self.upsert_alerts([alert])
+
+    def upsert_alerts(self, alerts: list[dict]) -> None:
+        """All of them in one request: one request each made the first load of the day slow."""
+        payload = [{"product_id": a["product_id"], "classification": a["classification"],
+                    "explanation": a["explanation"], "suggested_action": a["suggested_action"],
+                    "reviewed": bool(a.get("reviewed")), "reviewed_at": a.get("reviewed_at"),
+                    "created_at": a.get("created_at") or _now()} for a in alerts]
+        for part in _chunks(payload):
+            self._do(lambda part=part: self._client.table("alerts").upsert(part, on_conflict="product_id").execute(),
+                     "save the alerts")
 
     def delete_alert(self, product_id) -> None:
         self._do(lambda: self._client.table("alerts").delete().eq("product_id", product_id).execute(), "remove the alert")

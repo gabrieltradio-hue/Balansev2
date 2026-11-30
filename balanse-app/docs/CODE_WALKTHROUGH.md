@@ -89,7 +89,7 @@ Marking an alert reviewed never changes stock or status; it only records that so
 
 ## Q10. How is the data stored?
 
-`repository.py` defines one interface with two back ends that behave the same: a local SQLite file (works offline, used for the demonstration) and Supabase (PostgreSQL online, schema in `sql/schema.sql`). The rest of the app never knows which is in use. Tables: stores, products, sales records, stock (inventory) records, settings, alerts, and a reserved table for the future price module.
+`repository.py` defines one interface with two back ends that behave the same: a local SQLite file (works offline) and Supabase (PostgreSQL online, schema in `sql/schema.sql`). The rest of the app never knows which is in use. Tables: stores, products, sales records, stock (inventory) records, settings, alerts, and a reserved table for the future price module.
 
 ## Q11. How do multiple stores work?
 
