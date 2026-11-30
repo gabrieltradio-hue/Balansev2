@@ -185,6 +185,11 @@ class FakeAuth:
         self.client.user = self.db.users[email] | {"email": email}
         return SimpleNamespace(user=user, session=SimpleNamespace(access_token="fake"))
 
+    def resend(self, params):
+        email = params["email"].lower()
+        if email in self.db.users and not self.db.users[email]["confirmed"]:
+            self.db.send_code(email)
+
     def verify_otp(self, params):
         email, token = params["email"].lower(), params["token"]
         if email not in self.db.users or self.db.outbox.get(email) != token:

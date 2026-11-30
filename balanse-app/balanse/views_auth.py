@@ -14,7 +14,7 @@ from urllib.parse import quote
 import streamlit as st
 
 from . import session, ui
-from .auth import AuthError, Member
+from .auth import AuthError, EmailNotConfirmed, Member
 
 VIEW = "auth_view"          # sign_in | sign_up | confirm | business | forgot | reset
 
@@ -64,9 +64,9 @@ CSS = """
 .st-key-auth-card [data-testid="stButtonGroup"] button p { white-space:nowrap; }
 .st-key-auth-links { flex-direction:row !important; justify-content:center; gap:4px !important; flex-wrap:wrap; }
 .bal-auth-alt { text-align:center; font-size:12px; color:#9FB0C6; margin:4px 0 -8px; }
-.bal-auth-err { font-size:12.5px; color:#F5C2B6; background:rgba(181,69,47,.18); border:1px solid rgba(181,69,47,.45); border-radius:6px; padding:8px 10px; line-height:1.4; }
-.bal-auth-ok { font-size:12.5px; color:#BFE3D2; background:rgba(91,122,134,.22); border:1px solid rgba(91,122,134,.5); border-radius:6px; padding:8px 10px; line-height:1.4; }
-.bal-auth-dev { font-size:11.5px; color:#F3D48B; background:rgba(243,212,139,.08); border:1px dashed rgba(243,212,139,.35); border-radius:6px; padding:7px 9px; line-height:1.4; }
+.bal-auth-err { font-size:12.5px; color:#F5C2B6; background:rgba(181,69,47,.18); border:1px solid rgba(181,69,47,.45); border-radius:6px; padding:8px 10px; line-height:1.4; margin-bottom:1rem; }
+.bal-auth-ok { margin-bottom:1rem; font-size:12.5px; color:#BFE3D2; background:rgba(91,122,134,.22); border:1px solid rgba(91,122,134,.5); border-radius:6px; padding:8px 10px; line-height:1.4; }
+.bal-auth-dev { font-size:11.5px; color:#F3D48B; background:rgba(243,212,139,.08); border:1px dashed rgba(243,212,139,.35); border-radius:6px; padding:7px 9px; line-height:1.4; margin-bottom:1rem; }
 .bal-auth-foot { text-align:center; font-size:11px; color:#6F819E; margin-top:4px; }
 .bal-auth-setup { color:#C9D3E0; font-size:13px; line-height:1.55; }
 .bal-auth-setup code { background:#0F1B2D; color:#E6ECF4; padding:1px 5px; border-radius:4px; }
@@ -111,6 +111,16 @@ def _signed_in(found: Optional[Member]) -> None:
     st.rerun()
 
 
+def _enter_code(email: str) -> None:
+    """Signing in with an unconfirmed email goes straight to the screen where the code is typed."""
+    email = email.strip().lower()
+    if (st.session_state.get("pending") or {}).get("email") != email:
+        st.session_state["pending"] = {"email": email}
+    _go("confirm")
+    st.session_state["auth_notice"] = "This email is not confirmed yet. Enter the code below, or send a new one."
+    st.rerun()
+
+
 # ---------------------------------------------------------------- the screens
 def _sign_in() -> None:
     _header("Sign in", "Welcome back. Use your Balanse account.")
@@ -121,6 +131,8 @@ def _sign_in() -> None:
     if submitted:
         try:
             _signed_in(session.accounts().sign_in(email, password))
+        except EmailNotConfirmed:
+            _enter_code(email)
         except AuthError as problem:
             _error(str(problem))
             st.rerun()
@@ -183,18 +195,35 @@ def _sign_up() -> None:
 def _confirm() -> None:
     pending = st.session_state.get("pending") or {}
     email = pending.get("email", "")
-    _header("Check your email", f"We sent a code to <b>{escape(email)}</b>. Enter it to confirm the address.")
+    _header("Check your email", f"Enter the code we emailed to <b>{escape(email)}</b>.")
     _preview_code(email)
     with st.form("auth-confirm", border=False):
-        code = st.text_input("Code", key="cf-code", placeholder="The code from the email", max_chars=10)
+        code = st.text_input("Code", key="cf-code", placeholder="The code from the email", max_chars=12,
+                             autocomplete="one-time-code")
         submitted = st.form_submit_button("Confirm", use_container_width=True)
     if submitted:
         try:
-            session.accounts().confirm_email(email, code)
-            _finish(pending.get("kind", "owner"), pending.get("value", ""), pending.get("name", ""))
+            accounts = session.accounts()
+            accounts.confirm_email(email, code)
         except AuthError as problem:
             _error(str(problem)); st.rerun()
+        # the code is used up now, so any later problem belongs on the business screen, not here
+        try:
+            found = accounts.membership()
+            if found is None and pending.get("value", "").strip():
+                _finish(pending.get("kind", "owner"), pending["value"], pending.get("name", ""))
+            _signed_in(found)
+        except AuthError as problem:
+            _go("business"); _error(str(problem)); st.rerun()
     with st.container(key="auth-links"):
+        if st.button("Send a new code", key="cf-again", type="tertiary"):
+            try:
+                session.accounts().resend_confirm_code(email)
+                st.session_state.pop("auth_error", None)
+                st.session_state["auth_notice"] = "A new code is on its way. Use the newest email."
+            except AuthError as problem:
+                _error(str(problem))
+            st.rerun()
         if st.button("Back to sign in", key="cf-back", type="tertiary"):
             _go("sign_in"); st.rerun()
 

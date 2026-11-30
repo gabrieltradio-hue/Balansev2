@@ -61,6 +61,27 @@ def test_wrong_password_and_unconfirmed_email_are_explained():
         b.confirm_email("new@shop.ph", "000000")
 
 
+def test_an_unconfirmed_sign_in_can_get_a_new_code_and_confirm():
+    backend = FakeBackend()
+    device(backend).sign_up("new@shop.ph", "a good password")
+    first = backend.outbox["new@shop.ph"]
+    later = device(backend)                                                 # another device, or a refreshed page
+    with pytest.raises(auth.EmailNotConfirmed):
+        later.sign_in("new@shop.ph", "a good password")
+    later.resend_confirm_code(" NEW@shop.ph ")
+    assert backend.outbox["new@shop.ph"] != first
+    later.confirm_email("new@shop.ph", backend.outbox["new@shop.ph"])
+    assert later.membership() is None                                       # next screen: set up the business
+
+
+def test_a_wrong_password_is_not_treated_as_unconfirmed():
+    backend = FakeBackend()
+    device(backend).sign_up("new@shop.ph", "a good password")
+    with pytest.raises(AuthError) as caught:
+        device(backend).sign_in("new@shop.ph", "wrong password")
+    assert not isinstance(caught.value, auth.EmailNotConfirmed)
+
+
 def test_sign_up_checks_email_password_and_existing_accounts():
     backend = FakeBackend()
     owner_account(backend)
