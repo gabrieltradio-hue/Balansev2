@@ -101,9 +101,6 @@ def _team_card() -> None:
     """Owner only: the join code staff use to sign up, and the people in the business."""
     accounts, me = session.accounts(), session.member()
     with ui.card("team", "Team"):
-        st.markdown('<div class="bal-note" style="margin:0 0 6px">Staff create their own account with this code, then sign in on any device. '
-                    'They can record sales and stock and add or edit products, but cannot change these settings, manage stores, '
-                    'delete products or remove sales records.</div>', unsafe_allow_html=True)
         cols = st.columns([3, 1.4], vertical_alignment="center")
         cols[0].markdown(f'<div class="bal-joincode">Join code <b>{escape(me.join_code or "-")}</b></div>', unsafe_allow_html=True)
         with cols[1].popover("New code", use_container_width=True):
