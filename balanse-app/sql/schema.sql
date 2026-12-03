@@ -97,8 +97,8 @@ create table if not exists alerts (
 );
 
 -- 6. Price records ----------------------------------------------------------
--- RESERVED for the future Price Market / Price Fluctuation module.
--- Proposed structure only. BALANSE does not read or write this table yet.
+-- The Price Market page (balanse/price_market.py): supplier prices and market prices for reference.
+-- A project made before the Price Market was built: run sql/price_market.sql once instead.
 create table if not exists price_records (
     id                  bigint generated always as identity primary key,
     product_id          bigint references products (id) on delete cascade,
@@ -106,7 +106,11 @@ create table if not exists price_records (
     recorded_price      numeric,
     price_unit          text,
     date_recorded       date,
-    data_source         text
+    data_source         text,
+    price_kind          text not null default 'supplier' check (price_kind in ('supplier', 'market')),
+    units_per_price_unit numeric not null default 1 check (units_per_price_unit > 0),
+    note                text,
+    created_at          timestamptz default now()
 );
 
 -- 7. Accounts: businesses and their members ---------------------------------
@@ -249,6 +253,8 @@ drop policy if exists "stock: members edit"          on inventory_records;
 drop policy if exists "stock: owner deletes"         on inventory_records;
 drop policy if exists "alerts: members manage"       on alerts;
 drop policy if exists "prices: members read"         on price_records;
+drop policy if exists "prices: members add"          on price_records;
+drop policy if exists "prices: owner deletes"        on price_records;
 
 create policy "business: members read"       on businesses for select to authenticated using (id = public.my_business());
 create policy "business: owner renames"      on businesses for update to authenticated using (id = public.my_business() and public.is_owner());
@@ -280,6 +286,8 @@ create policy "stock: owner deletes"     on inventory_records for delete to auth
 -- alerts are kept in step automatically whenever anyone opens the app, so every member may write them
 create policy "alerts: members manage"   on alerts for all to authenticated using (public.my_product(product_id)) with check (public.my_product(product_id));
 create policy "prices: members read"     on price_records for select to authenticated using (public.my_product(product_id));
+create policy "prices: members add"      on price_records for insert to authenticated with check (public.my_product(product_id));
+create policy "prices: owner deletes"    on price_records for delete to authenticated using (public.my_product(product_id) and public.is_owner());
 -- user_settings (from single-user versions) gets no policy: nothing reads it any more.
 
 -- Table access for signed-in people ----------------------------------------

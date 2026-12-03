@@ -92,5 +92,7 @@ These are the prototype's choices. Please confirm each one or tell us what to ch
 
 ## Not part of the calculations
 
-The Price Market / Price Fluctuation page is a placeholder. No price information is used
-anywhere in the formulas above. See `balanse/price_market.py`.
+The Price Market page records supplier and market prices and shows them per stock unit, with the change
+from the same supplier's previous price and the money in stock at the latest supplier prices
+(`balanse/price_market.py`). No price is used anywhere in the formulas above: prices never change a
+status, a reorder quantity or a product's unit cost. Why it is built this way: `docs/PRICE_MARKET_PROMPT.md`.

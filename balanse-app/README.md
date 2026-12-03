@@ -92,7 +92,7 @@ Product Details has no menu entry: open it by clicking Details on any product.
 | Sales History | Saved sales by day, by product and date range, with a chart |
 | Product Details | Why this status, the numbers used, suggested action, simple projection, excess estimate, stock and sales history chart, edit and delete |
 | Data Input | Add a product, record a sale, import CSV files with a preview |
-| Price Market | Placeholder only. See below |
+| Price Market | Supplier and market prices per stock unit, change from the same supplier, history, money in stock at the latest prices, CSV import |
 | Settings | Sales period, buffer days, maximum and target days of supply |
 
 ## CSV files
@@ -159,8 +159,9 @@ tests/demo_fixture.py       made-up test products and their answer key (tests on
 balanse/ui.py               shared screen pieces (status labels, formats, styles)
 balanse/views_overview.py   Dashboard, Inventory, Stock Alerts, Reorder Recommendations
 balanse/views_products.py   Product Details, Sales History, Data Input
-balanse/views_misc.py       Settings, Price Market placeholder
-balanse/price_market.py     reserved module for the future price feature (no logic yet)
+balanse/views_misc.py       Settings
+balanse/views_prices.py     Price Market page
+balanse/price_market.py     Price Market figures (per stock unit, changes, money in stock, CSV check)
 sql/schema.sql              database tables for Supabase
 sample_data/                sample CSV files
 scripts/                    make_sample_csv.py, make_test_log.py
@@ -188,13 +189,13 @@ docs/                       FORMULAS.md, TEST_LOG.md
 - **Default limits are provisional.** The paper sets them after the interviews, and the interview answers in Appendix B give no numbers.
 - **The product category is not final.** The paper chooses it from the interviews.
 - **Usability, ease of understanding and usefulness (Table 8)** need real users and the SUS questionnaire. They cannot be tested by code.
-- **Price Market / Price Fluctuation** is a placeholder on purpose, waiting for the specialist consultation.
+- **Price Market** records and compares prices only (Stage 1 in docs/PRICE_MARKET_PROMPT.md). It predicts nothing and changes no status. An online project made before it needs sql/price_market.sql run once.
 - **Sign-in is one shared password**, not separate user accounts.
 - **Phones:** the layout was checked at phone width in a desktop browser only, not on a real phone.
 
 ## Future improvements
 
-- Price Market module, built only from the specialist's actual statements and the team's decisions
+- Price Market Stages 2 and 3 (holding-cost and shortage-cost estimates, public price sources, demand forecasting), after the team's decisions
 - Count units already on order in the suggested quantity (the paper notes the formula does not yet)
 - Separate accounts and separate data per business
 - Set the default limits and the category from the interview findings

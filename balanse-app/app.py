@@ -33,7 +33,7 @@ try:
 except Exception:                  # no secrets file: nothing to copy
     pass
 
-from balanse import session, ui, views_auth, views_misc, views_overview, views_products, views_barcode  # noqa: E402
+from balanse import session, ui, views_auth, views_misc, views_overview, views_prices, views_products, views_barcode  # noqa: E402
 from balanse.repository import StorageError  # noqa: E402
 
 st.session_state["_booted"] = True
@@ -55,7 +55,7 @@ def main() -> None:
         "product_details": st.Page(views_products.product_details, title="Product Details", icon=":material/search:", url_path="product"),
         "data_input": st.Page(views_products.data_input, title="Data Input", icon=":material/upload_file:", url_path="data-input"),
         "barcode_scan": st.Page(views_barcode.barcode_page, title="Barcode Scan", icon=":material/barcode_scanner:", url_path="barcode-scan"),
-        "price_market": st.Page(views_misc.price_market, title="Price Market", icon=":material/schedule:", url_path="price-market"),
+        "price_market": st.Page(views_prices.price_market, title="Price Market", icon=":material/sell:", url_path="price-market"),
         "settings": st.Page(views_misc.settings_page, title="Settings", icon=":material/settings:", url_path="settings"),
     }
     st.session_state["_pages"] = pages

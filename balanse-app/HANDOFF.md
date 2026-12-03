@@ -21,7 +21,8 @@ The desktop-window launcher `run_balanse.py` needs the `pywebview` package, whic
 - `balanse/services.py`: load and analyse, save, import, alerts, delete product (cascades to its sales, stock records and alerts).
 - `balanse/views_overview.py`: Dashboard, Inventory, Stock Alerts, Reorder.
 - `balanse/views_products.py`: Product Details, Sales History, Data Input (forms and CSV import).
-- `balanse/views_misc.py`: Settings (including stores), Price Market (placeholder).
+- `balanse/views_misc.py`: Settings (including stores).
+- `balanse/views_prices.py` and `balanse/price_market.py`: Price Market (record and compare prices; see docs/PRICE_MARKET_PROMPT.md).
 - `balanse/ui.py`: all CSS and shared components.
 - `tests/demo_fixture.py`: 14 made-up test products plus a hand-worked answer key (tests only, not in the app).
 - `docs/FORMULAS.md`: formulas and status precedence.
@@ -64,5 +65,5 @@ The desktop-window launcher `run_balanse.py` needs the `pywebview` package, whic
 - Stock Alerts excludes Optimal products by design. Not yet decided whether to show them.
 - Deleting several sample products at once: a bulk-delete option was proposed but not built. Products are currently deleted one at a time from Product Details.
 - Supabase has not been tested against a real project.
-- Price Market is a placeholder on purpose, waiting for a specialist consultation.
+- Price Market Stage 1 is built. An online project made before it needs sql/price_market.sql run once in Supabase.
 - Packaging: the `.exe` was built and its server confirmed to start. The setup file needs Inno Setup, which was not installed when this was written.

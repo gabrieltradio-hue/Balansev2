@@ -111,6 +111,21 @@ class Repository:
         row["reviewed"] = bool(row.get("reviewed"))
         return row
 
+    @staticmethod
+    def _price(row: dict) -> dict:
+        row = dict(row)
+        row["date_recorded"] = _to_date(row["date_recorded"])
+        row["recorded_price"] = float(row["recorded_price"])
+        row["units_per_price_unit"] = float(row.get("units_per_price_unit") or 1)
+        row["price_kind"] = row.get("price_kind") or "supplier"
+        return row
+
+    @staticmethod
+    def _price_payload(p: dict) -> dict:
+        return {"product_id": p["product_id"], "price_kind": p["price_kind"], "market_or_supplier": p["market_or_supplier"],
+                "recorded_price": p["recorded_price"], "price_unit": p["price_unit"], "units_per_price_unit": p["units_per_price_unit"],
+                "date_recorded": _iso(p["date_recorded"]), "data_source": p["data_source"], "note": p.get("note"), "created_at": _now()}
+
 
 # ====================================================================== SQLite
 PRODUCTS_TABLE = """
@@ -176,7 +191,7 @@ create table if not exists alerts (
     reviewed_at text,
     created_at text not null
 );
--- Reserved for the future Price Market module. Nothing reads or writes it yet.
+-- Price Market: supplier and market prices (balanse/price_market.py). Older files get the newer columns in _upgrade.
 create table if not exists price_records (
     id integer primary key autoincrement,
     product_id integer references products(id) on delete cascade,
@@ -184,7 +199,11 @@ create table if not exists price_records (
     recorded_price real,
     price_unit text,
     date_recorded text,
-    data_source text
+    data_source text,
+    price_kind text not null default 'supplier',
+    units_per_price_unit real not null default 1,
+    note text,
+    created_at text
 );
 """
 
@@ -234,6 +253,12 @@ class LocalRepository(Repository):
                 commit;""")
             db.executescript("pragma foreign_keys = on;")
         db.execute("create index if not exists products_store on products(store_id)")
+        # files from before the Price Market was built have the placeholder table without these columns
+        price_columns = [r["name"] for r in db.execute("pragma table_info(price_records)").fetchall()]
+        for column, definition in (("price_kind", "text not null default 'supplier'"), ("units_per_price_unit", "real not null default 1"),
+                                   ("note", "text"), ("created_at", "text")):
+            if price_columns and column not in price_columns:
+                db.execute(f"alter table price_records add column {column} {definition}")
         old = db.execute("select * from user_settings where id = 1").fetchone()
         if old and not db.execute("select 1 from store_settings limit 1").fetchone():
             db.execute("insert into store_settings (store_id, sales_period_days, buffer_days, max_days_of_supply, "
@@ -368,6 +393,24 @@ class LocalRepository(Repository):
         else:
             rows = self._rows("select * from inventory_records where product_id = ? order by record_date, id", [product_id])
         return [self._record(r) for r in rows]
+
+    # -- prices (Price Market)
+    def list_prices(self, product_id=None) -> list[dict]:
+        if product_id is None:
+            rows = self._rows("select r.* from price_records r join products p on p.id = r.product_id "
+                              "where p.store_id = ? order by r.date_recorded, r.id", [self.store_id])
+        else:
+            rows = self._rows("select * from price_records where product_id = ? order by date_recorded, id", [product_id])
+        return [self._price(r) for r in rows]
+
+    def insert_prices(self, prices: list[dict]) -> int:
+        columns = list(self._price_payload(prices[0]).keys()) if prices else []
+        self._many(f"insert into price_records ({', '.join(columns)}) values ({', '.join('?' for _ in columns)})",
+                   [tuple(self._price_payload(p).values()) for p in prices])
+        return len(prices)
+
+    def delete_price(self, price_id) -> None:
+        self._run("delete from price_records where id = ?", [price_id])
 
     def upsert_inventory_records(self, records: list[dict]) -> int:
         self._many(
@@ -546,6 +589,22 @@ class SupabaseRepository(Repository):
             ids = self._store_product_ids()
             return [self._record(r) for r in self._all("inventory_records", "record_date") if r["product_id"] in ids]
         return [self._record(r) for r in self._all("inventory_records", "record_date", {"product_id": product_id})]
+
+    # -- prices (Price Market)
+    def list_prices(self, product_id=None) -> list[dict]:
+        if product_id is None:
+            ids = self._store_product_ids()
+            return [self._price(r) for r in self._all("price_records", "date_recorded") if r["product_id"] in ids]
+        return [self._price(r) for r in self._all("price_records", "date_recorded", {"product_id": product_id})]
+
+    def insert_prices(self, prices: list[dict]) -> int:
+        payload = [self._price_payload(p) for p in prices]
+        for part in _chunks(payload):
+            self._do(lambda part=part: self._client.table("price_records").insert(part).execute(), "save the prices")
+        return len(payload)
+
+    def delete_price(self, price_id) -> None:
+        self._do(lambda: self._client.table("price_records").delete().eq("id", price_id).execute(), "delete the price")
 
     def upsert_inventory_records(self, records: list[dict]) -> int:
         payload = [{"product_id": r["product_id"], "record_date": _iso(r["record_date"]), "stock_quantity": r["stock_quantity"]}
