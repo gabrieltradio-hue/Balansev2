@@ -1,4 +1,4 @@
-"""Settings (limits, stores, team, bringing in data from this computer), and the placeholder Price Market page."""
+"""Settings (limits, stores, team, bringing in data from this computer). The Price Market page is in views_prices.py."""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,6 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from . import price_market as pm
 from . import services, session, ui
 from .auth import AuthError
 from .repository import LocalRepository, StorageError
@@ -189,12 +188,3 @@ def _bring_in_card() -> None:
             message += f". {counts['skipped']} products were already in the account and were skipped." if counts["skipped"] else "."
             ui.flash(message)
             st.rerun()
-
-
-# ====================================================================== Price Market (placeholder)
-def price_market() -> None:
-    st.markdown(ui.CSS, unsafe_allow_html=True)
-    st.title("Price Market / Price Fluctuation")
-    st.markdown('<span class="st ring" style="--c:#68756D"><span class="dot"></span>Coming soon</span>', unsafe_allow_html=True)
-    st.write("It is planned to bring market and supplier price information into BALANSE. "
-             "Its method and any recommendations will be based on a future consultation with a specialist or economist.")

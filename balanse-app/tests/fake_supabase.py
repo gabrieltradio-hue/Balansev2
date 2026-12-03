@@ -17,9 +17,10 @@ from types import SimpleNamespace
 
 UNIQUE = {"products": ["store_id", "name"], "stores": ["business_id", "name"], "store_settings": ["store_id"], "alerts": ["product_id"],
           "inventory_records": ["product_id", "record_date"], "user_settings": ["id"]}
-CHILDREN = ["sales_records", "inventory_records", "alerts"]
+CHILDREN = ["sales_records", "inventory_records", "alerts", "price_records"]
 OWNER_ONLY = {("stores", "insert"), ("stores", "update"), ("stores", "delete"), ("store_settings", "insert"), ("store_settings", "upsert"),
-              ("store_settings", "update"), ("products", "delete"), ("sales_records", "delete"), ("inventory_records", "delete")}
+              ("store_settings", "update"), ("products", "delete"), ("sales_records", "delete"), ("inventory_records", "delete"),
+              ("price_records", "delete")}
 RLS_ERROR = "new row violates row-level security policy"
 
 

@@ -1,54 +1,174 @@
-"""Price Market / Price Fluctuation — RESERVED FOR FUTURE DEVELOPMENT.
+"""Price Market: recorded supplier and market prices, and plain facts about them. No Streamlit here.
 
-This module is deliberately a placeholder. The research team has not yet held
-its specialist/economist consultation, so there is NO methodology here:
-no formulas, no thresholds, no classification rules, no forecasts and no
-price-based recommendations. Nothing in this file is used by the inventory
-risk calculations in engine.py, and it must stay that way until the team
-approves a method based on the specialist's actual statements.
-
-What exists, so the feature can be added later without restructuring the app:
-  * its own page in the navigation (views_misc.price_market)
-  * an empty `price_records` table in the database (see sql/schema.sql)
-  * the proposed record layout below
-
-When the interview transcript and the team's decisions are available:
-  1. read them first;
-  2. implement only what they support, in this module;
-  3. add repository methods for price_records;
-  4. keep the results out of engine.py unless the team decides otherwise.
+What it does, and why (docs/PRICE_MARKET_PROMPT.md has the evidence behind each point):
+  * every price is saved with its unit, how many of the product's stock units that unit holds, the date and
+    where it came from, so prices quoted per case and per piece can be compared per stock unit;
+  * per product: the latest supplier price, the previous price from the SAME supplier and the change, the
+    cheapest latest supplier price, and the latest market price as a reference beside it;
+  * the money in stock at the latest supplier prices (the specialist: money tied up in stock is the main
+    holding cost).
+What it does not do: predict prices, call a change "significant" (no rule was given), tell anyone to buy,
+or touch the inventory statuses in engine.py.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
-from typing import Optional
+from typing import Iterable, Mapping, Optional
 
-STATUS = "Coming soon"
+import pandas as pd
 
-#: Proposed structural placeholders only. They are NOT finalized research requirements.
-PROPOSED_FIELDS = [
-    ("Product", "Which product the price is for"),
-    ("Market or supplier", "Where the price was observed"),
-    ("Recorded price", "The price that was seen"),
-    ("Price unit", "What the price is per (piece, case, kilogram)"),
-    ("Date recorded", "When the price was seen"),
-    ("Data source", "Who or what reported the price"),
-]
+from .validation import map_columns, parse_date, parse_number
 
+KINDS = {"supplier": "Supplier price", "market": "Market price"}
+#: suggestions for the unit a price is quoted per; any short word is accepted
+UNITS = ["piece", "pack", "box", "case", "crate", "sack", "tray", "bottle", "can", "kg", "liter", "dozen"]
+MAX_NAME, MAX_SOURCE, MAX_NOTE, MAX_UNIT = 80, 120, 200, 20
 
-@dataclass
-class PriceRecord:
-    """Proposed shape of one saved price. Not used anywhere yet."""
-    product_id: Optional[int] = None
-    market_or_supplier: Optional[str] = None
-    recorded_price: Optional[float] = None
-    price_unit: Optional[str] = None
-    date_recorded: Optional[date] = None
-    data_source: Optional[str] = None
+CSV_COLUMNS = {
+    "name": ["productname", "product", "name", "item", "itemname"],
+    "price": ["price", "recordedprice", "unitprice", "pricephp"],
+    "unit": ["unit", "priceunit", "per", "priceper", "uom"],
+    "units": ["unitsperunit", "stockunits", "contains", "qtyperunit", "packsize", "unitsinunit"],
+    "where": ["supplierormarket", "supplier", "market", "seller", "marketorsupplier"],
+    "date": ["date", "daterecorded", "pricedate", "asof"],
+    "source": ["source", "datasource", "reference", "document"],
+}
+OPTIONAL_COLUMNS = {"kind": ["kind", "type", "pricetype", "pricekind"], "note": ["note", "notes", "remarks"]}
 
 
-def analyze(*_args, **_kwargs):
-    """Not implemented on purpose. See the module note above."""
-    raise NotImplementedError(
-        "Price analysis is not implemented. Its method will be based on a future specialist/economist consultation.")
+def per_stock_unit(record: Mapping) -> float:
+    """The price of one stock unit: a case of 24 at ₱480 is ₱20 a piece when stock is counted in pieces."""
+    return float(record["recorded_price"]) / float(record["units_per_price_unit"])
+
+
+def _kind(value) -> Optional[str]:
+    text = str(value or "").strip().lower()
+    if text in ("", "supplier", "supplier price", "purchase", "buying"):
+        return "supplier"
+    if text in ("market", "market price", "reference", "retail", "srp", "competitor"):
+        return "market"
+    return None
+
+
+def validate_price(entry: Mapping, *, today: Optional[date] = None) -> tuple[dict, list[str]]:
+    """One price as typed or imported. Returns (clean record, problems)."""
+    problems, clean = [], {"product_id": entry.get("product_id")}
+    if clean["product_id"] in (None, ""):
+        problems.append("Choose the product.")
+    kind = _kind(entry.get("price_kind"))
+    if kind is None:
+        problems.append("Kind must be supplier or market.")
+    clean["price_kind"] = kind or "supplier"
+    where = " ".join(str(entry.get("market_or_supplier") or "").split())
+    if not where:
+        problems.append("Enter the supplier or market.")
+    elif len(where) > MAX_NAME:
+        problems.append(f"The supplier or market name can be at most {MAX_NAME} characters.")
+    clean["market_or_supplier"] = where
+    price, problem = parse_number(str(entry.get("recorded_price") or "").replace("₱", "").replace("PHP", ""), "Price", allow_zero=False)
+    if problem:
+        problems.append(problem)
+    clean["recorded_price"] = price
+    unit = " ".join(str(entry.get("price_unit") or "").split()).lower()
+    if not unit:
+        problems.append("Enter the unit the price is for (piece, case, kg …).")
+    elif len(unit) > MAX_UNIT:
+        problems.append(f"The unit can be at most {MAX_UNIT} characters.")
+    clean["price_unit"] = unit
+    units, problem = parse_number(entry.get("units_per_price_unit"), "Stock units in that unit", allow_zero=False)
+    if problem:
+        problems.append(problem)
+    clean["units_per_price_unit"] = units
+    when, problem = parse_date(entry.get("date_recorded"), "Date", today=today)
+    if problem:
+        problems.append(problem)
+    clean["date_recorded"] = when
+    source = " ".join(str(entry.get("data_source") or "").split())
+    if not source:
+        problems.append("Enter where the price came from (a receipt number, invoice, price list …).")
+    elif len(source) > MAX_SOURCE:
+        problems.append(f"The source can be at most {MAX_SOURCE} characters.")
+    clean["data_source"] = source
+    note = " ".join(str(entry.get("note") or "").split())
+    if len(note) > MAX_NOTE:
+        problems.append(f"The note can be at most {MAX_NOTE} characters.")
+    clean["note"] = note or None
+    return clean, problems
+
+
+def check_prices_csv(frame: pd.DataFrame, *, products_by_name: Mapping[str, Mapping],
+                     today: Optional[date] = None) -> tuple[list[dict], list[dict], list[str]]:
+    """Rows of a prices CSV. Product names must match a product exactly (case aside). Returns
+    (valid records, rejected rows with the reason, problems with the file itself)."""
+    columns, problems = map_columns(frame, CSV_COLUMNS)
+    if problems:
+        return [], [], problems
+    extra = {}
+    for field, aliases in OPTIONAL_COLUMNS.items():
+        found, _ = map_columns(frame, {field: aliases})
+        if found:
+            extra[field] = found[field]
+    valid, rejected = [], []
+    for position, row in enumerate(frame.to_dict("records"), start=2):
+        name = " ".join(str(row[columns["name"]]).split())
+        product = products_by_name.get(name.lower())
+        entry = {"product_id": product["id"] if product else None, "price_kind": row[extra["kind"]] if "kind" in extra else "",
+                 "market_or_supplier": row[columns["where"]], "recorded_price": row[columns["price"]], "price_unit": row[columns["unit"]],
+                 "units_per_price_unit": row[columns["units"]], "date_recorded": row[columns["date"]],
+                 "data_source": row[columns["source"]], "note": row[extra["note"]] if "note" in extra else ""}
+        clean, errors = validate_price(entry, today=today)
+        if product is None:
+            errors = [p for p in errors if p != "Choose the product."]
+            errors.insert(0, f"Product '{name}' is not in your product list." if name else "Product name is required.")
+        if errors:
+            rejected.append({"row": position, "product": name, "problem": " ".join(errors)})
+        else:
+            valid.append(dict(clean, name=product["name"]))
+    return valid, rejected, []
+
+
+def _order(records: Iterable[Mapping]) -> list[Mapping]:
+    return sorted(records, key=lambda r: (r["date_recorded"], r.get("id") or 0))
+
+
+def product_summary(product: Mapping, prices: Iterable[Mapping]) -> dict:
+    """Plain facts about one product's prices. Every figure is per stock unit."""
+    mine = [p for p in prices if p["product_id"] == product["id"]]
+    supplier = _order(p for p in mine if p["price_kind"] == "supplier")
+    market = _order(p for p in mine if p["price_kind"] == "market")
+    out = {"product_id": product["id"], "name": product["name"], "records": len(mine), "latest": None, "previous": None,
+           "change": None, "change_pct": None, "cheapest": None, "market": market[-1] if market else None, "suppliers": 0,
+           "unit_cost": product.get("unit_cost"), "current_stock": product.get("current_stock")}
+    if supplier:
+        latest = supplier[-1]
+        out["latest"] = latest
+        same = [p for p in supplier[:-1] if p["market_or_supplier"].lower() == latest["market_or_supplier"].lower()]
+        if same:
+            out["previous"] = same[-1]
+            out["change"] = per_stock_unit(latest) - per_stock_unit(same[-1])
+            out["change_pct"] = out["change"] / per_stock_unit(same[-1]) * 100
+        newest = {}
+        for p in supplier:                       # the latest price of each supplier
+            newest[p["market_or_supplier"].lower()] = p
+        out["cheapest"] = min(newest.values(), key=lambda p: (per_stock_unit(p), p["market_or_supplier"].lower()))
+        out["suppliers"] = len(newest)
+    return out
+
+
+def summaries(products: Iterable[Mapping], prices: list[Mapping]) -> list[dict]:
+    return [product_summary(p, prices) for p in products]
+
+
+def money_in_stock(rows: Iterable[Mapping]) -> dict:
+    """The current stock valued at each product's latest supplier price (an estimate of the money tied up in
+    it), for the products that have one, beside the same products at their recorded unit cost."""
+    rows = list(rows)
+    priced = [r for r in rows if r["latest"] is not None]
+    at_latest = sum(float(r["current_stock"] or 0) * per_stock_unit(r["latest"]) for r in priced)
+    at_cost = sum(float(r["current_stock"] or 0) * float(r["unit_cost"] or 0) for r in priced)
+    return {"at_latest": at_latest, "at_cost": at_cost, "priced": len(priced), "products": len(rows)}
+
+
+def history(product_id, prices: Iterable[Mapping]) -> list[dict]:
+    """A product's prices, oldest first, each with its price per stock unit."""
+    return [dict(p, per_unit=per_stock_unit(p)) for p in _order(p for p in prices if p["product_id"] == product_id)]
