@@ -127,6 +127,66 @@ def check_prices_csv(frame: pd.DataFrame, *, products_by_name: Mapping[str, Mapp
     return valid, rejected, []
 
 
+# ---------------------------------------------------------------- a price that comes with a product
+#: optional columns of a PRODUCTS file. Without supplier_price the others are ignored, so older files import as before.
+PRODUCT_PRICE_COLUMNS = {
+    "price": ["supplierprice", "buyingprice", "purchaseprice", "price"],
+    "supplier": ["supplier", "suppliername", "supplierormarket"],
+    "unit": ["priceunit", "priceper"],
+    "units": ["unitsperunit", "stockunitsperunit", "qtyperunit", "packsize"],
+    "date": ["pricedate", "pricedaterecorded"],
+    "source": ["pricesource"],
+}
+NO_SUPPLIER = "Supplier not given"
+PER_STOCK_UNIT = "stock unit"
+
+
+def _blank(value) -> bool:
+    return value is None or str(value).strip() == "" or str(value).strip().lower() == "nan"
+
+
+def product_price(price, *, supplier=None, unit=None, units=None, when=None, source="", today: Optional[date] = None
+                  ) -> tuple[Optional[dict], list[str]]:
+    """The supplier price given together with a product (Add a product, or a products file).
+    No price: (None, []). Without a unit the price is for one stock unit, like the unit cost."""
+    if _blank(price):
+        return None, []
+    if _blank(unit) and _blank(units):
+        unit, units = PER_STOCK_UNIT, 1
+    clean, problems = validate_price({
+        "product_id": 0, "price_kind": "supplier", "market_or_supplier": NO_SUPPLIER if _blank(supplier) else supplier,
+        "recorded_price": price, "price_unit": "" if _blank(unit) else unit, "units_per_price_unit": units,
+        "date_recorded": (today or date.today()) if _blank(when) else when, "data_source": source}, today=today)
+    clean.pop("product_id")
+    problems = [f"Supplier price: {p}" for p in problems]
+    return (None if problems else clean), problems
+
+
+def product_price_columns(frame: pd.DataFrame) -> tuple[dict, list[str]]:
+    """The optional price columns a products file has. Returns (field -> column, problems)."""
+    found = {}
+    for field, aliases in PRODUCT_PRICE_COLUMNS.items():
+        match, _ = map_columns(frame, {field: aliases})
+        if match:
+            found[field] = match[field]
+    if "price" not in found:
+        return {}, []
+    if ("unit" in found) != ("units" in found):
+        return found, ["Give price_unit and units_per_unit together (for example: case and 12), or leave both out "
+                       "so supplier_price is the price of one stock unit."]
+    return found, []
+
+
+def price_for_product_row(row: Mapping, columns: Mapping, *, default_source: str, today: Optional[date] = None
+                          ) -> tuple[Optional[dict], list[str]]:
+    if "price" not in columns:
+        return None, []
+    get = lambda field: row[columns[field]] if field in columns else None  # noqa: E731
+    source = get("source")
+    return product_price(get("price"), supplier=get("supplier"), unit=get("unit"), units=get("units"), when=get("date"),
+                         source=default_source if _blank(source) else source, today=today)
+
+
 def _order(records: Iterable[Mapping]) -> list[Mapping]:
     return sorted(records, key=lambda r: (r["date_recorded"], r.get("id") or 0))
 

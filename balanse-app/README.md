@@ -105,6 +105,12 @@ Sample files are in `sample_data/`. Column headings can use spaces or underscore
 | Sales records | `product_name, sale_date, quantity_sold` |
 | Stock records | `product_name, record_date, stock_quantity` |
 
+A products file may also carry a supplier price for the Price Market: `supplier_price` (what you pay for one
+stock unit), and optionally `supplier`, `price_date` and `price_source`. For a price quoted per case or pack,
+add `price_unit` and `units_per_unit` together (for example `case` and `12`). Without `supplier_price` these
+columns are ignored, so older files import as before. Each price becomes one supplier price record; the
+product's unit cost is not changed.
+
 Dates are `YYYY-MM-DD`. Import products first, then sales and stock records. The preview shows the
 valid rows and lists every rejected row with its reason; only valid rows are saved.
 `products_with_errors.csv` has deliberate mistakes for showing the error messages.
