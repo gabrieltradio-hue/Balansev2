@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from typing import Optional
 
 from .engine import OPTIMAL, Settings, analyze_all
-from .repository import Repository
+from .repository import Repository, StorageError
 from .validation import validate_settings
 
 
@@ -80,6 +80,20 @@ def add_products(repo: Repository, clean_rows: list[dict], as_of: Optional[date]
     repo.upsert_inventory_records(
         [{"product_id": p["id"], "record_date": as_of, "stock_quantity": p["current_stock"]} for p in saved])
     return saved
+
+
+def save_product_prices(repo: Repository, clean_rows: list[dict], saved: list[dict]) -> tuple[int, Optional[str]]:
+    """The supplier prices that came with new products, saved to the Price Market after the products.
+    Returns (prices saved, problem). The products stay saved even if the prices cannot be."""
+    ids = {p["name"].lower(): p["id"] for p in saved}
+    prices = [dict(r["price"], product_id=ids[r["name"].lower()]) for r in clean_rows
+              if r.get("price") and r["name"].lower() in ids]
+    if not prices:
+        return 0, None
+    try:
+        return repo.insert_prices(prices), None
+    except StorageError as problem:
+        return 0, str(problem)
 
 
 def update_product(repo: Repository, product: dict, clean: dict, as_of: Optional[date] = None) -> None:

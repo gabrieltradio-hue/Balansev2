@@ -142,3 +142,77 @@ def test_staff_record_prices_and_only_the_owner_deletes_them():
     # another business never sees them
     other, _ = owner_account(backend, email="other@shop.ph", business="Other Store")
     assert SupabaseRepository(other.client).list_prices() == []
+
+
+# ---------------------------------------------------------------- a supplier price that comes with a product
+PRODUCT_ROW = {"product_name": "Cola 1.5 L", "category": "Beverages", "current_stock": "40", "unit_cost": "19", "lead_time_days": "3"}
+
+
+def test_a_products_file_without_prices_imports_as_before():
+    frame = pd.DataFrame([dict(PRODUCT_ROW, source="old column")], dtype=str)
+    valid, rejected, problems = validation.check_products_csv(frame, today=TODAY)
+    assert problems == [] and rejected == [] and "price" not in valid[0]
+
+
+def test_a_products_file_can_carry_a_supplier_price():
+    frame = pd.DataFrame([
+        dict(PRODUCT_ROW, supplier_price="20", supplier="", price_unit="", units_per_unit="", price_date="", price_source=""),
+        dict(PRODUCT_ROW, product_name="Oil 1 L", supplier_price="₱1,140", supplier="Metro", price_unit="Case",
+             units_per_unit="12", price_date=D(3).isoformat(), price_source="DR-2290"),
+        dict(PRODUCT_ROW, product_name="No price", supplier_price=""),
+        dict(PRODUCT_ROW, product_name="Bad price", supplier_price="0"),
+        dict(PRODUCT_ROW, product_name="Half unit", supplier_price="5", price_unit="case", units_per_unit="")], dtype=str).fillna("")
+    valid, rejected, problems = validation.check_products_csv(frame, today=TODAY, price_source="Product import: p.csv")
+    assert problems == []
+    first, oil, plain = valid
+    assert first["price"] == {"price_kind": "supplier", "market_or_supplier": pm.NO_SUPPLIER, "recorded_price": 20,
+                              "price_unit": pm.PER_STOCK_UNIT, "units_per_price_unit": 1, "date_recorded": TODAY,
+                              "data_source": "Product import: p.csv", "note": None}
+    assert (oil["price"]["recorded_price"], oil["price"]["price_unit"], oil["price"]["units_per_price_unit"],
+            oil["price"]["market_or_supplier"], oil["price"]["data_source"]) == (1140, "case", 12, "Metro", "DR-2290")
+    assert pm.per_stock_unit(oil["price"]) == 95
+    assert "price" not in plain                                           # a blank price adds no record
+    assert [r["row"] for r in rejected] == [5, 6]
+    assert all(r["problem"].startswith("Supplier price:") for r in rejected)
+
+
+def test_a_unit_without_its_size_is_refused_for_the_whole_file():
+    frame = pd.DataFrame([dict(PRODUCT_ROW, supplier_price="20", price_unit="case")], dtype=str)
+    _, _, problems = validation.check_products_csv(frame, today=TODAY)
+    assert any("units_per_unit" in p for p in problems)
+
+
+@pytest.mark.parametrize("backend", ["local", "online"])
+def test_imported_products_bring_their_prices_to_the_price_market(backend, tmp_path):
+    if backend == "local":
+        repo = LocalRepository(str(tmp_path / "p.db"))
+    else:
+        owner, _ = owner_account(FakeBackend())
+        repo = SupabaseRepository(owner.client)
+    frame = pd.DataFrame([dict(PRODUCT_ROW, supplier_price="20", supplier="Metro"),
+                          dict(PRODUCT_ROW, product_name="No price", supplier_price="", supplier="")], dtype=str)
+    valid, _, _ = validation.check_products_csv(frame, today=TODAY)
+    saved = services.add_products(repo, valid, TODAY)
+    assert services.save_product_prices(repo, valid, saved) == (1, None)
+    prices = repo.list_prices()
+    assert [(p["product_id"], p["recorded_price"], p["market_or_supplier"]) for p in prices] == [(saved[0]["id"], 20, "Metro")]
+    rows = pm.summaries(repo.list_products(), prices)
+    assert pm.money_in_stock(rows)["priced"] == 1
+
+
+def test_products_stay_saved_when_their_prices_cannot_be(tmp_path):
+    repo = LocalRepository(str(tmp_path / "p.db"))
+    valid, _, _ = validation.check_products_csv(pd.DataFrame([dict(PRODUCT_ROW, supplier_price="20")], dtype=str), today=TODAY)
+    saved = services.add_products(repo, valid, TODAY)
+
+    def broken(_prices):
+        raise StorageError("no price table")
+    repo.insert_prices = broken
+    assert services.save_product_prices(repo, valid, saved) == (0, "no price table")
+    assert [p["name"] for p in repo.list_products()] == ["Cola 1.5 L"]
+
+
+def test_a_price_typed_with_a_new_product():
+    assert pm.product_price(None) == (None, [])
+    clean, problems = pm.product_price(25, supplier="", source="Entered with the product", today=TODAY)
+    assert problems == [] and clean["market_or_supplier"] == pm.NO_SUPPLIER and pm.per_stock_unit(clean) == 25

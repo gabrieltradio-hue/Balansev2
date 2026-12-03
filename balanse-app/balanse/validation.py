@@ -239,17 +239,23 @@ def read_csv(uploaded) -> tuple[Optional[pd.DataFrame], Optional[str]]:
     return frame, None
 
 
-def check_products_csv(frame: pd.DataFrame, *, existing_names: Iterable[str] = (),
-                       settings: Optional[Settings] = None) -> tuple[list[dict], list[dict], list[str]]:
-    """Returns (valid rows, rejected rows with reasons, file-level problems)."""
+def check_products_csv(frame: pd.DataFrame, *, existing_names: Iterable[str] = (), settings: Optional[Settings] = None,
+                       today: Optional[date] = None, price_source: str = "Product import"
+                       ) -> tuple[list[dict], list[dict], list[str]]:
+    """Returns (valid rows, rejected rows with reasons, file-level problems).
+    A row with a supplier price carries it under "price", ready for the Price Market."""
+    from .price_market import price_for_product_row, product_price_columns   # here, because price_market imports this module
     columns, problems = map_columns(frame, PRODUCT_COLUMNS)
-    if problems:
-        return [], [], problems
+    price_columns, price_problems = product_price_columns(frame)
+    if problems or price_problems:
+        return [], [], problems + price_problems
     valid, rejected, seen = [], [], {}
     existing = list(existing_names)
     for position, row in enumerate(frame.to_dict("records"), start=2):   # row 1 is the heading
         data = {field: row[column] for field, column in columns.items()}
         clean, errors = validate_product(data, existing_names=existing, settings=settings)
+        price, price_errors = price_for_product_row(row, price_columns, default_source=price_source, today=today)
+        errors = errors + price_errors
         key = clean.get("name", "").lower()
         if key and not errors:
             if key in seen:
@@ -261,7 +267,7 @@ def check_products_csv(frame: pd.DataFrame, *, existing_names: Iterable[str] = (
         if errors:
             rejected.append({"row": position, "product": data.get("name", ""), "problem": " ".join(errors)})
         else:
-            valid.append(clean)
+            valid.append(dict(clean, price=price) if price else clean)
     return valid, rejected, []
 
 

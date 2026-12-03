@@ -91,7 +91,8 @@ def _latest_table(rows: list[dict]) -> None:
     priced = [r for r in rows if r["records"]]
     with ui.card("prices-latest", "Latest prices"):
         if not priced:
-            st.markdown('<div class="bal-note">No prices yet. Record one below, or import a CSV file.</div>', unsafe_allow_html=True)
+            st.markdown('<div class="bal-note">No prices yet. Record one below, import a prices CSV file, or add a '
+                        '<code>supplier_price</code> column when you import products in Data Input.</div>', unsafe_allow_html=True)
             return
         body = []
         for r in sorted(priced, key=lambda r: r["name"].lower()):

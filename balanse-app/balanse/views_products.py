@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+from . import price_market as pm
 from . import services, session, ui, validation
 from .engine import NO_SALES, OVERSTOCK, fmt
 from .repository import StorageError
@@ -237,20 +238,33 @@ def _tab_add_product(data: dict) -> None:
                               help="How many days your own supplier takes to deliver after you order.")
         on_order = d.number_input("Units on order", value=None, step=1, min_value=0, placeholder="0 if none", key=f"add-on-order-{n}",
                                   help="Ordered from your supplier but not yet received. Leave blank if none.")
+        with st.expander("Supplier price (optional, for the Price Market)"):
+            e, f = st.columns(2)
+            price = e.number_input(f"Supplier price per stock unit ({ui.currency()})", value=None, min_value=0.0, step=1.0,
+                                   format="%.2f", placeholder="what you pay for one unit", key=f"add-price-{n}")
+            supplier = f.text_input("Supplier", placeholder="e.g. Metro Wholesale", max_chars=pm.MAX_NAME, key=f"add-supplier-{n}")
+            st.caption("Saved in the Price Market with today's date. Prices quoted per case can be recorded there.")
         if st.form_submit_button("Save product", type="primary"):
             clean, errors = validation.validate_product(
                 {"name": name, "category": category, "current_stock": stock, "unit_cost": cost, "lead_time_days": lead,
                  "on_order_units": on_order},
                 existing_names=[p["name"] for p in data["products"]], settings=data["settings"])
+            supplier_price, price_errors = pm.product_price(price, supplier=supplier, source="Entered with the product")
+            errors = errors + price_errors
             if errors:
                 for problem in errors:
                     st.error(problem)
             else:
-                saved = services.add_products(ui.repo(), [clean])
+                rows = [dict(clean, price=supplier_price) if supplier_price else clean]
+                saved = services.add_products(ui.repo(), rows)
+                priced, price_problem = services.save_product_prices(ui.repo(), rows, saved)
                 ui.changed()
                 st.session_state["product_id"] = saved[0]["id"]
                 st.session_state["add_form_n"] = n + 1
-                ui.flash(f"'{clean['name']}' saved. Add its sales records next, so its days of supply can be calculated.")
+                ui.flash(f"'{clean['name']}' saved{' with its supplier price' if priced else ''}. "
+                         "Add its sales records next, so its days of supply can be calculated.")
+                if price_problem:
+                    ui.flash(f"The supplier price was not saved. {price_problem}", "error")
                 st.rerun()
 
 
@@ -285,11 +299,28 @@ IMPORTS = {
     "Sales records": {"columns": "product_name, sale_date, quantity_sold"},
     "Stock records": {"columns": "product_name, record_date, stock_quantity"},
 }
+PRODUCTS_TEMPLATE = ("product_name,category,current_stock,unit_cost,lead_time_days,supplier_price,supplier,price_unit,units_per_unit,price_date,price_source\n"
+                     "Cola 1.5 L,Beverages,40,48.50,3,48.50,Metro Wholesale,,,,\n"
+                     "Cooking Oil 1 L,Grocery,24,95.00,4,1140,Metro Wholesale,case,12,2026-11-20,DR-2290\n")
+
+
+def _price_preview(price: dict | None) -> str:
+    if not price:
+        return ""
+    units = price["units_per_price_unit"]
+    of = "" if units == 1 else f" of {fmt(units)}"
+    return f"{ui.money(price['recorded_price'])} per {price['price_unit']}{of} · {price['market_or_supplier']}"
 
 
 def _tab_import(data: dict) -> None:
     kind = st.radio("What does the file contain?", list(IMPORTS), horizontal=True)
     st.caption(f"Columns needed: `{IMPORTS[kind]['columns']}`. Dates as YYYY-MM-DD.")
+    if kind == "Products":
+        a, b = st.columns([3, 1.2], vertical_alignment="center")
+        a.caption("Optional, for the Price Market: `supplier_price` (what you pay for one stock unit), `supplier`, `price_date` and "
+                  "`price_source`. For a price per case or pack, also give `price_unit` and `units_per_unit`.")
+        b.download_button("Products CSV template", PRODUCTS_TEMPLATE, file_name="balanse_products_template.csv",
+                          mime="text/csv", use_container_width=True)
     uploaded = st.file_uploader("CSV file", type=["csv"], key=f"upload-{kind}")
     if uploaded is None:
         return
@@ -300,7 +331,8 @@ def _tab_import(data: dict) -> None:
     by_name = {p["name"].lower(): p for p in data["products"]}
     if kind == "Products":
         valid, rejected, problems = validation.check_products_csv(
-            frame, existing_names=[p["name"] for p in data["products"]], settings=data["settings"])
+            frame, existing_names=[p["name"] for p in data["products"]], settings=data["settings"],
+            price_source=f"Product import: {uploaded.name}"[:pm.MAX_SOURCE])
     elif kind == "Sales records":
         valid, rejected, problems = validation.check_sales_csv(
             frame, products_by_name=by_name,
@@ -323,6 +355,9 @@ def _tab_import(data: dict) -> None:
             st.dataframe(problems_table, hide_index=True, use_container_width=True, height=300)
     if valid:
         preview = pd.DataFrame(valid).drop(columns=["product_id"], errors="ignore")
+        if "price" in preview:
+            preview["price"] = [_price_preview(p if isinstance(p, dict) else None) for p in preview["price"]]
+            preview = preview.rename(columns={"price": "supplier price"})
         st.dataframe(preview.head(200), hide_index=True, use_container_width=True, height=260)
         if len(valid) > 200:
             st.caption(f"Showing the first 200 of {len(valid)} valid rows.")
@@ -331,14 +366,20 @@ def _tab_import(data: dict) -> None:
         if kind == "Stock records":
             st.caption("A stock record dated today also becomes the product's current stock.")
         if st.button(f"Save {len(valid)} valid row(s)", type="primary"):
+            priced, price_problem = 0, None
             if kind == "Products":
-                services.add_products(ui.repo(), valid)
+                saved = services.add_products(ui.repo(), valid)
+                priced, price_problem = services.save_product_prices(ui.repo(), valid, saved)
             elif kind == "Sales records":
                 services.import_sales(ui.repo(), valid)
             else:
                 services.import_stock_records(ui.repo(), valid)
             ui.changed()
-            ui.flash(f"{len(valid)} {kind.lower()} row(s) saved." + (f" {len(rejected)} row(s) were rejected and not saved." if rejected else ""))
+            ui.flash(f"{len(valid)} {kind.lower()} row(s) saved."
+                     + (f" {priced} supplier price(s) added to the Price Market." if priced else "")
+                     + (f" {len(rejected)} row(s) were rejected and not saved." if rejected else ""))
+            if price_problem:
+                ui.flash(f"The products were saved, but their supplier prices were not. {price_problem}", "error")
             st.rerun()
     else:
         st.warning("No valid rows to save.")

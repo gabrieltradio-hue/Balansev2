@@ -28,7 +28,8 @@ A. Specialist interview, full transcript read (inventory and forecasting special
    made "as automatic as possible". Lead time can differ per product.
 
 B. Earlier specialist, known only from a summary (not a transcript): suggested limiting the scope to
-   non-perishable goods (spoilage and losses, fad items), keeping price units flexible (kilo, crate, box, piece),
+   non-perishable goods (spoilage and losses, fad items). Team decision, 2026-12-04: the Price Market is NOT
+   limited to non-perishable goods; it takes prices for any product. They also suggested keeping price units flexible (kilo, crate, box, piece),
    connecting prices to the money tied up in storage, testing with the real records of one existing business,
    and (for demand, not price) a Monte Carlo simulation.
 
