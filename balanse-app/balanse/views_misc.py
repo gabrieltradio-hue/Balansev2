@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -143,16 +145,39 @@ def _local_files() -> list:
     return found
 
 
+@contextmanager
+def open_copy(path):
+    """Open a COPY of a local data file as a LocalRepository. Opening a Balanse file upgrades its tables and removes
+    old demonstration products, so the original is never opened: the copy is, and it is deleted afterwards."""
+    folder = tempfile.mkdtemp(prefix="balanse-copy-")
+    repo = None
+    try:
+        copy = Path(folder) / "balanse_local.db"
+        try:
+            shutil.copy2(str(path), str(copy))
+        except OSError as problem:
+            raise StorageError(f"The data file could not be read ({problem}).") from problem
+        repo = LocalRepository(str(copy))
+        yield repo
+    finally:
+        if repo is not None:
+            try:
+                repo._db.close()
+            except Exception:
+                pass
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def _summary(path) -> str:
     try:
-        repo = LocalRepository(str(path))
-        parts = []
-        for store in repo.list_stores():
-            repo.use_store(store["id"])
-            n = len(repo.list_products())
-            if n:
-                parts.append(f"{store['name']}: {n} products")
-        return "; ".join(parts)
+        with open_copy(path) as repo:
+            parts = []
+            for store in repo.list_stores():
+                repo.use_store(store["id"])
+                n = len(repo.list_products())
+                if n:
+                    parts.append(f"{store['name']}: {n} products")
+            return "; ".join(parts)
     except StorageError:
         return ""
 
@@ -167,24 +192,35 @@ def _bring_in_card() -> None:
         options = {str(f): f"{f}  ({_summary(f) or 'no products'})" for f in _local_files()}
         choice = st.radio("Data file", list(options), format_func=lambda k: options[k], key="bring-in-file") if options else None
         uploaded = st.file_uploader("Or choose a Balanse data file (balanse_local.db)", type=["db"], key="bring-in-upload")
-        if uploaded is not None:
-            temp = Path(tempfile.gettempdir()) / f"balanse-bring-in-{uploaded.file_id}.db"
-            temp.write_bytes(uploaded.getvalue())
-            choice = str(temp)
-            st.caption(_summary(temp) or "This file has no products.")
-        if choice and st.button("Bring in this data", key="bring-in-go", type="primary"):
-            try:
-                with st.spinner("Copying to your online account..."):
-                    counts = services.copy_into(LocalRepository(choice), ui.repo())
-            except StorageError as problem:
-                st.error(f"Nothing more was copied. {problem}")
-                return
-            ui.stores_changed()
-            ui.changed()
-            new_stores = counts["stores"]
-            message = f"Brought in {counts['products']} products with {counts['sales']:,} sales records and {counts['stock']:,} stock records"
-            if new_stores:
-                message += f" ({new_stores} new store{'s' if new_stores != 1 else ''})"
-            message += f". {counts['skipped']} products were already in the account and were skipped." if counts["skipped"] else "."
-            ui.flash(message)
-            st.rerun()
+        upload_dir = None
+        try:
+            if uploaded is not None:
+                upload_dir = tempfile.mkdtemp(prefix="balanse-upload-")
+                temp = Path(upload_dir) / "uploaded.db"
+                temp.write_bytes(uploaded.getvalue())
+                choice = str(temp)
+                st.caption(_summary(temp) or "This file has no products.")
+            if choice and st.button("Bring in this data", key="bring-in-go", type="primary"):
+                try:
+                    with st.spinner("Copying to your online account..."):
+                        with open_copy(choice) as source:
+                            counts = services.copy_into(source, ui.repo())
+                except StorageError as problem:
+                    st.error(f"Nothing more was copied. {problem}")
+                    return
+                _bring_in_done(counts)
+        finally:
+            if upload_dir:
+                shutil.rmtree(upload_dir, ignore_errors=True)
+
+
+def _bring_in_done(counts: dict) -> None:
+    ui.stores_changed()
+    ui.changed()
+    new_stores = counts["stores"]
+    message = f"Brought in {counts['products']} products with {counts['sales']:,} sales records and {counts['stock']:,} stock records"
+    if new_stores:
+        message += f" ({new_stores} new store{'s' if new_stores != 1 else ''})"
+    message += f". {counts['skipped']} products were already in the account and were skipped." if counts["skipped"] else "."
+    ui.flash(message)
+    st.rerun()

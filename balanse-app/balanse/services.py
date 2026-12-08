@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Optional
 
+from .clock import today as _today
 from .engine import OPTIMAL, Settings, analyze_all
 from .repository import Repository, StorageError
 from .validation import validate_settings
@@ -29,7 +30,7 @@ def save_settings(repo: Repository, values: dict) -> tuple[Optional[Settings], l
 # ---------------------------------------------------------------- analysis
 def load_everything(repo: Repository, as_of: Optional[date] = None) -> dict:
     """Read all saved data, run the analysis, and bring the alerts list up to date."""
-    as_of = as_of or date.today()
+    as_of = as_of or _today()
     with repo.one_load():
         settings = get_settings(repo)
         products = repo.list_products()
@@ -75,7 +76,7 @@ def sync_alerts(repo: Repository, results: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------- products
 def add_products(repo: Repository, clean_rows: list[dict], as_of: Optional[date] = None) -> list[dict]:
     """Save new products and write today's stock quantity into the stock history."""
-    as_of = as_of or date.today()
+    as_of = as_of or _today()
     saved = repo.insert_products(clean_rows)
     repo.upsert_inventory_records(
         [{"product_id": p["id"], "record_date": as_of, "stock_quantity": p["current_stock"]} for p in saved])
@@ -96,12 +97,33 @@ def save_product_prices(repo: Repository, clean_rows: list[dict], saved: list[di
         return 0, str(problem)
 
 
+def _fresh_stock(repo: Repository, product: dict) -> float:
+    """The product's stock right now, read from storage (the dict on the screen may be out of date)."""
+    current = repo.get_product(product["id"])
+    if current is None:
+        raise StorageError(f"'{product['name']}' is not in this store any more. Reload the page.")
+    return float(current["current_stock"])
+
+
+def _same(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) < 1e-9
+    except (TypeError, ValueError):
+        return a == b
+
+
 def update_product(repo: Repository, product: dict, clean: dict, as_of: Optional[date] = None) -> None:
-    as_of = as_of or date.today()
-    repo.update_product(product["id"], clean)
-    if float(clean["current_stock"]) != float(product["current_stock"]):
+    """Save only what the user changed, so an old copy of the form cannot overwrite newer stock."""
+    as_of = as_of or _today()
+    changed = {k: v for k, v in clean.items() if k not in product or not _same(v, product[k])}
+    if not changed:
+        return
+    if "current_stock" in changed:
+        changed["current_stock"] = round(float(changed["current_stock"]), 6)
+    repo.update_product(product["id"], changed)
+    if "current_stock" in changed:
         repo.upsert_inventory_records(
-            [{"product_id": product["id"], "record_date": as_of, "stock_quantity": clean["current_stock"]}])
+            [{"product_id": product["id"], "record_date": as_of, "stock_quantity": changed["current_stock"]}])
 
 
 def delete_product(repo: Repository, product_id) -> None:
@@ -112,18 +134,47 @@ def delete_product(repo: Repository, product_id) -> None:
 def record_sale(repo: Repository, product: dict, clean: dict, *, deduct_from_stock: bool,
                 as_of: Optional[date] = None) -> list[str]:
     """Save one sale. When `deduct_from_stock` is on, current stock goes down by the
-    quantity (and is refused if there is not enough stock). Returns problems, empty when saved."""
-    as_of = as_of or date.today()
+    quantity (and is refused if there is not enough stock). Returns problems, empty when saved.
+
+    The stock is read again from storage right before writing, so a sale recorded elsewhere in
+    the meantime is not undone. If the stock cannot be updated, the sale is removed again."""
+    as_of = as_of or _today()
     qty = float(clean["quantity_sold"])
-    if deduct_from_stock and qty > float(product["current_stock"]):
-        return [f"Not enough stock. Only {product['current_stock']:g} units of '{product['name']}' are in stock. "
+    fresh = _fresh_stock(repo, product) if deduct_from_stock else None
+    if deduct_from_stock and qty > fresh:
+        return [f"Not enough stock. Only {fresh:g} units of '{product['name']}' are in stock. "
                 "Correct the quantity, or untick 'Subtract from current stock' if the stock count already reflects this sale."]
-    repo.insert_sales([{"product_id": product["id"], "sale_date": clean["sale_date"], "quantity_sold": qty}])
+    sale_id = repo.add_sale({"product_id": product["id"], "sale_date": clean["sale_date"], "quantity_sold": qty})
     if deduct_from_stock:
-        new_stock = float(product["current_stock"]) - qty
-        repo.update_product(product["id"], {"current_stock": new_stock})
-        repo.upsert_inventory_records([{"product_id": product["id"], "record_date": as_of, "stock_quantity": new_stock}])
+        new_stock = round(fresh - qty, 6)
+        stock_written = False
+        try:
+            repo.update_product(product["id"], {"current_stock": new_stock})
+            stock_written = True
+            repo.upsert_inventory_records([{"product_id": product["id"], "record_date": as_of, "stock_quantity": new_stock}])
+        except Exception:
+            # undo, so that trying again does not count the sale twice
+            if stock_written:
+                try:
+                    repo.update_product(product["id"], {"current_stock": round(fresh, 6)})
+                except Exception:
+                    pass
+            if sale_id is not None:
+                try:
+                    repo.delete_sale(sale_id)
+                except Exception:
+                    pass
+            raise
     return []
+
+
+def add_stock(repo: Repository, product: dict, quantity: float, as_of: Optional[date] = None) -> float:
+    """Add units to a product's stock, from the stock as it is in storage now. Returns the new stock."""
+    as_of = as_of or _today()
+    new_stock = round(_fresh_stock(repo, product) + float(quantity), 6)
+    repo.upsert_inventory_records([{"product_id": product["id"], "record_date": as_of, "stock_quantity": new_stock}])
+    repo.update_product(product["id"], {"current_stock": new_stock})
+    return new_stock
 
 
 def import_sales(repo: Repository, valid_rows: list[dict]) -> int:
@@ -133,7 +184,7 @@ def import_sales(repo: Repository, valid_rows: list[dict]) -> int:
 
 def import_stock_records(repo: Repository, valid_rows: list[dict], as_of: Optional[date] = None) -> int:
     """Save stock records. A record dated today also becomes the product's current stock."""
-    as_of = as_of or date.today()
+    as_of = as_of or _today()
     count = repo.upsert_inventory_records(valid_rows)
     for row in valid_rows:
         if row["record_date"] == as_of:

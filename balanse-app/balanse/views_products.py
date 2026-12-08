@@ -216,11 +216,14 @@ def sales_history() -> None:
                 by_id = {s["id"]: s for s in rows}
                 record = st.selectbox("Record", list(by_id), format_func=lambda i: (
                     f"#{i} · {by_id[i]['sale_date']:%b %d, %Y} · {names.get(by_id[i]['product_id'], '?')} · {fmt(by_id[i]['quantity_sold'])} units"))
-                if st.button("Remove this record"):
-                    ui.repo().delete_sale(record)
-                    ui.changed()
-                    ui.flash("Sales record removed. Results recalculated.")
-                    st.rerun()
+                with st.popover("Remove this record"):
+                    st.write(f"Remove sales record #{record}? Removing a sales record does not change the current stock quantity. "
+                             "If the stock was reduced when it was saved, correct the stock separately. This cannot be undone.")
+                    if st.button("Yes, remove it", key="sale-remove-go", type="primary"):
+                        ui.repo().delete_sale(record)
+                        ui.changed()
+                        ui.flash("Sales record removed. Results recalculated.")
+                        st.rerun()
 
 
 # ====================================================================== Data Input
@@ -274,11 +277,12 @@ def _tab_record_sale(data: dict) -> None:
         return
     product = _pick_product(data, "sale-product")
     st.caption(f"Current stock: {fmt(product['current_stock'])} units")
-    with st.form("record-sale", clear_on_submit=True):
+    n = st.session_state.get("sale_form_n", 0)      # bumped after a successful save, which gives a fresh, empty form
+    with st.form(f"record-sale-{n}", clear_on_submit=False):
         a, b = st.columns(2)
-        sale_date = a.date_input("Sale date", data["as_of"], max_value=data["as_of"])
-        qty = b.number_input("Quantity sold", value=None, step=1.0, format="%g", placeholder="units")
-        deduct = st.checkbox("Subtract from current stock", value=True,
+        sale_date = a.date_input("Sale date", data["as_of"], max_value=data["as_of"], key=f"sale-date-{n}")
+        qty = b.number_input("Quantity sold", value=None, step=1.0, format="%g", placeholder="units", key=f"sale-qty-{n}")
+        deduct = st.checkbox("Subtract from current stock", value=True, key=f"sale-deduct-{n}",
                              help="Untick if the current stock you entered already reflects this sale.")
         if st.form_submit_button("Save sale", type="primary"):
             clean, errors = validation.validate_sale({"product_id": product["id"], "sale_date": sale_date, "quantity_sold": qty})
@@ -288,6 +292,7 @@ def _tab_record_sale(data: dict) -> None:
                 for problem in errors:
                     st.error(problem)
             else:
+                st.session_state["sale_form_n"] = n + 1
                 ui.changed()
                 ui.flash(f"Sale saved: {fmt(clean['quantity_sold'])} units of '{product['name']}' on {clean['sale_date']:%b %d, %Y}."
                          + (" Current stock reduced." if deduct else " Current stock unchanged."))
@@ -396,4 +401,4 @@ def data_input() -> None:
         with tabs[2], ui.card("input-import"):
             _tab_import(data)
     except StorageError as problem:
-        st.error(f"Nothing was saved. {problem}")
+        st.error(f"The save stopped. Some rows may already have been saved. Check the Products or Sales table before importing the file again. {problem}")

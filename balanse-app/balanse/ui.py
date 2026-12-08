@@ -16,7 +16,7 @@ from html import escape
 
 import streamlit as st
 
-from . import services, session
+from . import clock, services, session
 from .engine import OPTIMAL, NO_SALES, OVERSTOCK, STOCKOUT, UNDERSTOCK, fmt
 from .repository import Repository, StorageError
 
@@ -176,7 +176,7 @@ a { color:var(--accent); }
 .st-key-grp-now .stElementContainer:last-child .stHorizontalBlock, .st-key-grp-soon .stElementContainer:last-child .stHorizontalBlock { border-bottom:0; }
 .st-key-grp-now .stHorizontalBlock > .stElementContainer:first-child, .st-key-grp-soon .stHorizontalBlock > .stElementContainer:first-child { flex:1 1 auto; min-width:0; }
 .st-key-grp-now .stHorizontalBlock [data-testid="stMarkdownContainer"], .st-key-grp-soon .stHorizontalBlock [data-testid="stMarkdownContainer"] { margin-bottom:0; }
-.bal-row { display:grid; grid-template-columns:118px minmax(0,1fr) 108px; gap:14px; align-items:center; }
+.bal-row { display:grid; grid-template-columns:152px minmax(0,1fr) 108px; gap:14px; align-items:center; }
 .bal-row .st { font-weight:400; color:var(--text2); font-size:14px; }
 .bal-row .nm { font-weight:500; }
 .bal-row .d { text-align:right; font-variant-numeric:tabular-nums; color:var(--text2); white-space:nowrap; }
@@ -454,10 +454,13 @@ def _account_footer() -> None:
 
 def load() -> dict:
     """All saved data plus the analysis. Kept for the session and recalculated after every change."""
-    if "data" not in st.session_state:
+    cached = st.session_state.get("data")
+    if cached is not None and cached.get("as_of") != clock.today():
+        cached = None                                # the tab was left open past midnight: recalculate for the new day
+    if cached is None:
         with st.spinner("Calculating…"):
-            st.session_state["data"] = services.load_everything(repo())
-    return st.session_state["data"]
+            cached = st.session_state["data"] = services.load_everything(repo(), clock.today())
+    return cached
 
 
 def changed() -> None:
@@ -524,7 +527,8 @@ def status_option_css(statuses: list, label: str) -> None:
 def status_html(status: str, short: bool = False) -> str:
     style = STATUS_STYLE[status]
     ring = " ring" if status == NO_SALES else ""
-    return f'<span class="st{ring}" style="--c:{style["color"]}"><span class="dot"></span>{escape(style["short"] if short else status)}</span>'
+    # Always the official status name. `short` is kept so older callers still work; it changes the look of nothing now.
+    return f'<span class="st{ring}" style="--c:{style["color"]}"><span class="dot"></span>{escape(status)}</span>'
 
 
 def why_text(r: dict, s) -> str:
@@ -660,7 +664,7 @@ def chart_style(figure, height: int, **extra) -> None:
 
 def review_row(r: dict, s, key: str, *, buttons: bool = True) -> None:
     """One product in a list: status, name and reason, coverage bar, days, and a Details button."""
-    columns = st.columns([1.7, 3.3, 1.9, .9, 1.25], vertical_alignment="center", gap="small")
+    columns = st.columns([2.1, 3.0, 1.8, .9, 1.2], vertical_alignment="center", gap="small")
     columns[0].markdown(status_html(r["status"], True), unsafe_allow_html=True)
     columns[1].markdown(f'<div class="bal-nm">{escape(r["name"])}</div><div class="bal-why">{escape(why_text(r, s))}</div><div class="bal-act">Suggested: {escape(r["suggested_action"])}</div>', unsafe_allow_html=True)
     columns[2].markdown(result_gauge(r, s), unsafe_allow_html=True)

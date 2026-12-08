@@ -161,7 +161,7 @@ def _business_fields(prefix: str) -> tuple[str, str, str]:
         value = st.text_input("Business name", key=f"{prefix}-business", placeholder="e.g. Hife Store", max_chars=80,
                               autocomplete="organization")
     else:
-        value = st.text_input("Join code", key=f"{prefix}-code", placeholder="8 letters and numbers from the owner", max_chars=12,
+        value = st.text_input("Join code", key=f"{prefix}-code", placeholder="Letters and numbers from the owner", max_chars=12,
                               autocomplete="off")
     name = st.text_input("Your name", key=f"{prefix}-name", placeholder="e.g. Gabriel", max_chars=60, autocomplete="name")
     return ("owner" if kind == "I'm the owner" else "staff"), value, name

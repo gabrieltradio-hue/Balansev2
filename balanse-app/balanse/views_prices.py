@@ -4,7 +4,6 @@ nothing here changes a product, a stock quantity or a status."""
 from __future__ import annotations
 
 import io
-from datetime import date
 from html import escape
 
 import pandas as pd
@@ -12,7 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from . import price_market as pm
-from . import session, ui
+from . import clock, session, ui
 from .repository import StorageError
 from .validation import read_csv
 
@@ -138,39 +137,43 @@ def _history(products: list[dict], prices: list[dict]) -> None:
         st.plotly_chart(figure, use_container_width=True, config={"displayModeBar": False})
         owner = session.is_owner()
         for r in reversed(records):
-            columns = st.columns([3.2, 1.3, .8] if owner else [3.2, 1.3], vertical_alignment="center", gap="small")
+            columns = st.columns([3.2, 1.3, .9] if owner else [3.2, 1.3], vertical_alignment="center", gap="small")
             columns[0].markdown(f'<div class="bal-nm">{escape(r["market_or_supplier"])}'
                                 f'{" · market" if r["price_kind"] == "market" else ""}</div>'
                                 f'<div class="bal-why">{r["date_recorded"]:%b %d, %Y} · {escape(_quoted(r))} · {escape(r["data_source"])}'
                                 f'{" · " + escape(r["note"]) if r.get("note") else ""}</div>', unsafe_allow_html=True)
             columns[1].markdown(f'<div class="bal-mono" style="text-align:right">{_per_unit(r)}</div>', unsafe_allow_html=True)
-            if owner and columns[2].button("Delete", key=f"price-del-{r['id']}", type="tertiary"):
-                try:
-                    ui.repo().delete_price(r["id"])
-                    ui.flash("Price deleted.")
-                except StorageError as problem:
-                    ui.flash(f"The price could not be deleted. {problem}", "error")
-                st.rerun()
+            if owner:
+                with columns[2].popover("Delete", use_container_width=True):
+                    st.write(f"Delete this {r['market_or_supplier']} price from {r['date_recorded']:%b %d, %Y}? This cannot be undone.")
+                    if st.button("Delete price", key=f"price-del-{r['id']}", type="primary"):
+                        try:
+                            ui.repo().delete_price(r["id"])
+                            ui.flash("Price deleted.")
+                        except StorageError as problem:
+                            ui.flash(f"The price could not be deleted. {problem}", "error")
+                        st.rerun()
 
 
 # ---------------------------------------------------------------- record one price
 def _record_form(products: list[dict]) -> None:
     names = {p["id"]: p["name"] for p in products}
+    n = st.session_state.get("price_form_n", 0)      # bumped after a successful save, which gives a fresh, empty form
     with ui.card("prices-add", "Record a price"):
-        with st.form("price-add", border=False, clear_on_submit=True):
-            product = st.selectbox("Product", list(names), format_func=names.get, index=None, placeholder="Choose a product")
-            kind = st.segmented_control("Kind", list(pm.KINDS), format_func=pm.KINDS.get, default="supplier", key="price-kind")
-            where = st.text_input("Supplier or market", placeholder="e.g. Metro Wholesale", max_chars=pm.MAX_NAME)
+        with st.form(f"price-add-{n}", border=False, clear_on_submit=False):
+            product = st.selectbox("Product", list(names), format_func=names.get, index=None, placeholder="Choose a product", key=f"price-product-{n}")
+            kind = st.segmented_control("Kind", list(pm.KINDS), format_func=pm.KINDS.get, default="supplier", key=f"price-kind-{n}")
+            where = st.text_input("Supplier or market", placeholder="e.g. Metro Wholesale", max_chars=pm.MAX_NAME, key=f"price-where-{n}")
             a, b, c = st.columns(3)
-            price = a.number_input(f"Price ({ui.currency()})", min_value=0.0, value=None, step=1.0, format="%.2f", placeholder="0.00")
-            unit = b.selectbox("Per", pm.UNITS, index=None, placeholder="unit", accept_new_options=True)
+            price = a.number_input(f"Price ({ui.currency()})", min_value=0.0, value=None, step=1.0, format="%.2f", placeholder="0.00", key=f"price-amount-{n}")
+            unit = b.selectbox("Per", pm.UNITS, index=None, placeholder="unit", accept_new_options=True, key=f"price-unit-{n}")
             units = c.number_input("Stock units in it", min_value=0.0, value=None, step=1.0, format="%g", placeholder="e.g. 12",
                                    help="How many of the units you count this product's stock in. A case of 12 bottles, "
-                                        "when stock is counted in bottles: 12. Stock counted in cases: 1.")
+                                        "when stock is counted in bottles: 12. Stock counted in cases: 1.", key=f"price-units-{n}")
             d, e = st.columns([1, 1.6])
-            when = d.date_input("Date", value=date.today(), max_value=date.today(), format="YYYY-MM-DD")
-            source = e.text_input("Source", placeholder="e.g. DR-2290, invoice, price list", max_chars=pm.MAX_SOURCE)
-            note = st.text_input("Note (optional)", max_chars=pm.MAX_NOTE)
+            when = d.date_input("Date", value=clock.today(), max_value=clock.today(), format="YYYY-MM-DD", key=f"price-date-{n}")
+            source = e.text_input("Source", placeholder="e.g. DR-2290, invoice, price list", max_chars=pm.MAX_SOURCE, key=f"price-source-{n}")
+            note = st.text_input("Note (optional)", max_chars=pm.MAX_NOTE, key=f"price-note-{n}")
             submitted = st.form_submit_button("Save price", type="primary", use_container_width=True)
         if submitted:
             clean, problems = pm.validate_price({"product_id": product, "price_kind": kind or "supplier", "market_or_supplier": where,
@@ -185,6 +188,7 @@ def _record_form(products: list[dict]) -> None:
                 st.error(f"The price could not be saved. {problem} If BALANSE runs online, the owner runs sql/price_market.sql "
                          "once in Supabase.")
                 return
+            st.session_state["price_form_n"] = n + 1
             ui.flash(f"Price saved for {names[product]}: {ui.money(pm.per_stock_unit(clean))} per stock unit.")
             st.rerun()
 
@@ -214,7 +218,7 @@ def _import(products: list[dict]) -> None:
             try:
                 ui.repo().insert_prices(valid)
             except StorageError as problem:
-                st.error(f"Nothing was saved. {problem}")
+                st.error(f"The import stopped. Some rows may already have been saved. Check the price list before importing the file again. {problem}")
                 return
             st.session_state.pop("price-csv", None)
             ui.flash(f"{len(valid)} price{'s' if len(valid) != 1 else ''} saved.")

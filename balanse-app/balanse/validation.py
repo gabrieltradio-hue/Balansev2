@@ -8,14 +8,20 @@ showing the user which rows were rejected and why).
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
 from datetime import date, datetime
 from typing import Iterable, Mapping, Optional
 
 import pandas as pd
 
+from . import clock
 from .engine import Settings
 
 MAX_NAME_LENGTH = 120
+
+_THOUSANDS = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
+_SLASH_DATE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
 
 # Accepted column names for each CSV file (lower-case, spaces/underscores ignored)
 PRODUCT_COLUMNS = {
@@ -53,8 +59,14 @@ def parse_number(value, label: str, *, minimum: Optional[float] = 0, allow_zero:
         return None, f"{label} is required."
     if isinstance(value, bool):
         return None, f"{label} must be a number."
+    text = str(value).strip()
+    if "," in text:
+        if not _THOUSANDS.match(text):
+            return None, (f"{label} has a comma that is not a thousands separator (got '{value}'). "
+                          "Use a dot for decimals, for example 1.5.")
+        text = text.replace(",", "")
     try:
-        number = float(str(value).replace(",", "").strip())
+        number = float(text)
     except (TypeError, ValueError):
         return None, f"{label} must be a number (got '{value}')."
     if math.isnan(number) or math.isinf(number):
@@ -79,7 +91,13 @@ def parse_date(value, label: str, *, today: Optional[date] = None) -> tuple[Opti
     else:
         text = str(value).strip()
         result = None
-        for pattern in ("%Y-%m-%d", "%m/%d/%Y", "%Y/%m/%d", "%d-%b-%Y", "%b %d, %Y"):
+        slashed = _SLASH_DATE.match(text)
+        if slashed:
+            first, second = int(slashed.group(1)), int(slashed.group(2))
+            if first != second and first <= 12 and second <= 12:
+                return None, (f"{label} '{value}' is ambiguous: it could be month/day or day/month. "
+                              "Use YYYY-MM-DD, for example 2026-04-03.")
+        for pattern in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y", "%b %d, %Y"):
             try:
                 result = datetime.strptime(text, pattern).date()
                 break
@@ -87,7 +105,7 @@ def parse_date(value, label: str, *, today: Optional[date] = None) -> tuple[Opti
                 continue
         if result is None:
             return None, f"{label} is not a valid date (got '{value}'). Use YYYY-MM-DD, for example 2026-11-05."
-    if result > (today or date.today()):
+    if result > (today or clock.today()):
         return None, f"{label} cannot be in the future ({result.isoformat()})."
     return result, None
 
@@ -275,11 +293,15 @@ def check_sales_csv(frame: pd.DataFrame, *, products_by_name: Mapping[str, Mappi
                     existing_sales: Iterable[tuple] = (), today: Optional[date] = None
                     ) -> tuple[list[dict], list[dict], list[str]]:
     """`products_by_name` maps lower-case product name -> product. `existing_sales` holds
-    (product_id, sale_date, quantity) tuples already saved, used to catch a file imported twice."""
+    (product_id, sale_date, quantity) tuples already saved, one tuple per saved sale (repeats must be
+    kept, not de-duplicated). Used to catch a file imported twice: for each (product, date, quantity)
+    key, the first N occurrences in the file are skipped, where N is how many are already saved
+    (presumed to be the earlier import). Further occurrences are accepted, so genuine repeated sales
+    (for example two separate 1-unit sales on one day) are not lost."""
     columns, problems = map_columns(frame, SALES_COLUMNS)
     if problems:
         return [], [], problems
-    already = {(pid, d, float(q)) for pid, d, q in existing_sales}
+    already = Counter((pid, d, float(q)) for pid, d, q in existing_sales)
     valid, rejected = [], []
     for position, row in enumerate(frame.to_dict("records"), start=2):
         errors = []
@@ -293,8 +315,11 @@ def check_sales_csv(frame: pd.DataFrame, *, products_by_name: Mapping[str, Mappi
                                      "sale_date": row[columns["sale_date"]],
                                      "quantity_sold": row[columns["quantity_sold"]]}, today=today)
         errors += more
-        if not errors and (clean["product_id"], clean["sale_date"], float(clean["quantity_sold"])) in already:
-            errors.append("This exact sale (same product, date and quantity) is already saved. Skipped to avoid counting it twice.")
+        if not errors:
+            key = (clean["product_id"], clean["sale_date"], float(clean["quantity_sold"]))
+            if already[key] > 0:
+                already[key] -= 1
+                errors.append("This exact sale (same product, date and quantity) is already saved — skipped to avoid counting it twice.")
         if errors:
             rejected.append({"row": position, "product": name, "problem": " ".join(errors)})
         else:

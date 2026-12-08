@@ -16,6 +16,7 @@ from html import escape
 from typing import Optional
 
 from . import services, validation
+from .clock import today as _today
 from .repository import Repository, StorageError
 
 PREFIX = "BAL"
@@ -159,7 +160,7 @@ def save_lines(repo: Repository, products: list[dict], lines: list[dict], *, ded
     Everything is checked first, and nothing is saved if any line is wrong. Sales go through
     services.record_sale and added stock through services.import_stock_records.
     Returns (ids saved, what was saved in words, problems)."""
-    today = today or date.today()
+    today = today or _today()
     plan, problems, seen = [], [], set()
     for line in lines:
         product = find_product(products, line.get("product_id"))
@@ -199,9 +200,7 @@ def save_lines(repo: Repository, products: list[dict], lines: list[dict], *, ded
                     break
                 saved_words.append(f"sold {qty:g} × {product['name']}")
             else:
-                services.import_stock_records(
-                    repo, [{"product_id": product["id"], "record_date": today,
-                            "stock_quantity": float(product["current_stock"]) + qty}], as_of=today)
+                services.add_stock(repo, product, qty, as_of=today)
                 saved_words.append(f"added {qty:g} × {product['name']} to stock")
             saved_ids.append(str(product["id"]))
         except StorageError as problem:

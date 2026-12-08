@@ -20,6 +20,7 @@ from .repository import StorageError
 _scanner = components.declare_component("balanse_barcode_scanner", path=str(Path(__file__).parent / "barcode_scanner_component"))
 
 CART = "barcode_cart"          # product ids (as text) in the order they were scanned
+LINES = "bc-lines"             # {product id: {"qty": number, "action": SALE or STOCK}}
 
 
 def _qty_key(pid: str) -> str:
@@ -30,10 +31,27 @@ def _act_key(pid: str) -> str:
     return f"bc-act-{pid}"
 
 
+def _lines() -> dict:
+    """Quantity and action per scanned product. Plain session data, so it survives a visit to another page
+    (Streamlit forgets the values of widgets that are not drawn on a page)."""
+    return st.session_state.setdefault(LINES, {})
+
+
+def _line(pid: str) -> dict:
+    """The stored line for a product, brought up to date from its widgets when they exist."""
+    line = _lines().setdefault(pid, {"qty": 1.0, "action": bl.SALE})
+    if _qty_key(pid) in st.session_state:
+        line["qty"] = st.session_state[_qty_key(pid)]
+    if _act_key(pid) in st.session_state:
+        line["action"] = st.session_state[_act_key(pid)]
+    return line
+
+
 def _forget(pid: str) -> None:
     cart = st.session_state.get(CART, [])
     if pid in cart:
         cart.remove(pid)
+    _lines().pop(pid, None)
     st.session_state.pop(_qty_key(pid), None)
     st.session_state.pop(_act_key(pid), None)
 
@@ -42,12 +60,17 @@ def _add_product(product: dict, cart: list) -> tuple[str, str]:
     """Put a product on the scanned list, or add one to its quantity when it is already there."""
     pid = str(product["id"])
     if pid in cart:
-        now = float(st.session_state.get(_qty_key(pid)) or 0) + 1
-        st.session_state[_qty_key(pid)] = now
+        line = _line(pid)
+        try:
+            now = float(line["qty"] or 0) + 1
+        except (TypeError, ValueError):
+            now = 1.0
+        line["qty"] = now
+        if _qty_key(pid) in st.session_state:
+            st.session_state[_qty_key(pid)] = now
         return "info", f"Scanned '{product['name']}' again. Quantity is now {fmt(now)}. Change it below if that is not right."
     cart.append(pid)
-    st.session_state[_qty_key(pid)] = 1.0
-    st.session_state[_act_key(pid)] = bl.SALE
+    _lines()[pid] = {"qty": 1.0, "action": bl.SALE}
     return "success", f"Added '{product['name']}'. Check the quantity below."
 
 
@@ -67,8 +90,10 @@ def _save_cart() -> None:
     cart = st.session_state.get(CART, [])
     if not cart:
         return                                       # a second click on Save finds nothing left to save
-    lines = [{"product_id": pid, "action": st.session_state.get(_act_key(pid)), "quantity": st.session_state.get(_qty_key(pid))}
-             for pid in cart]
+    lines = []
+    for pid in cart:
+        line = _line(pid)                            # the widget's value if it was just changed, else the stored one
+        lines.append({"product_id": pid, "action": line["action"], "quantity": line["qty"]})
     try:
         saved, words, problems = bl.save_lines(ui.repo(), ui.load()["products"], lines,
                                                deduct_sales=st.session_state.get("bc-deduct", True))
@@ -87,7 +112,7 @@ def _scan_tab(data: dict) -> None:
     cart[:] = [pid for pid in cart if bl.find_product(products, pid)]      # e.g. after switching store
 
     saved, words, problems = st.session_state.pop("barcode_result", ([], [], []))
-    notice = None
+    notice = st.session_state.pop("bc-notice", None)       # the message from adding a product by hand
 
     st.caption("Press **Start camera** and hold a product's barcode flat in the wide box. Each scan adds the product to the list "
                "below. Scan the same label again to add one more unit.")
@@ -97,11 +122,13 @@ def _scan_tab(data: dict) -> None:
         notice = _add_code(event.get("code"), products, cart)
 
     with st.expander("Camera not working? Add a product by hand"):
-        with st.form("barcode-by-hand", clear_on_submit=True):
-            typed = st.text_input("Product code", placeholder="e.g. BAL12 (printed under the barcode)")
+        n = st.session_state.get("bc-hand-n", 0)     # bumped after a successful add, which gives a fresh, empty form
+        with st.form(f"barcode-by-hand-{n}", clear_on_submit=False):
+            typed = st.text_input("Product code", placeholder="e.g. BAL12 (printed under the barcode)", key=f"bc-hand-code-{n}")
             ids = [p["id"] for p in products]
             names = {p["id"]: p["name"] for p in products}
-            picked = st.selectbox("…or choose the product", [None] + ids, format_func=lambda i: "Choose a product" if i is None else names[i])
+            picked = st.selectbox("…or choose the product", [None] + ids, format_func=lambda i: "Choose a product" if i is None else names[i],
+                                  key=f"bc-hand-pick-{n}")
             if st.form_submit_button("Add to list"):
                 if typed.strip():
                     notice = _add_code(typed, products, cart, by_hand=True)
@@ -109,6 +136,10 @@ def _scan_tab(data: dict) -> None:
                     notice = _add_product(bl.find_product(products, picked), cart)
                 else:
                     notice = ("error", "Type a product code or choose a product first.")
+                if notice and notice[0] != "error":
+                    st.session_state["bc-hand-n"] = n + 1      # a fresh, empty form on the redraw
+                    st.session_state["bc-notice"] = notice
+                    st.rerun()
 
     # Messages go BELOW the camera box. One above it would shift the page and make the browser restart the camera.
     if saved:
@@ -130,8 +161,13 @@ def _scan_tab(data: dict) -> None:
         product = by_id[pid]
         a, b, c, d = st.columns([4, 2, 2, 1], vertical_alignment="center")
         a.markdown(f"**{product['name']}**  \nIn stock now: {fmt(product['current_stock'])}")
-        b.number_input("Quantity", min_value=0.0, step=1.0, format="%g", key=_qty_key(pid), label_visibility="collapsed")
-        c.selectbox("Action", bl.ACTIONS, key=_act_key(pid), label_visibility="collapsed")
+        line = _lines().setdefault(pid, {"qty": 1.0, "action": bl.SALE})
+        if _qty_key(pid) not in st.session_state:      # first draw, or back from another page: start from the stored values
+            st.session_state[_qty_key(pid)] = line["qty"]
+        if _act_key(pid) not in st.session_state:
+            st.session_state[_act_key(pid)] = line["action"]
+        line["qty"] = b.number_input("Quantity", min_value=0.0, step=1.0, format="%g", key=_qty_key(pid), label_visibility="collapsed")
+        line["action"] = c.selectbox("Action", bl.ACTIONS, key=_act_key(pid), label_visibility="collapsed")
         d.button(":material/close:", key=f"bc-del-{pid}", on_click=_forget, args=(pid,), help="Remove from the list")
     st.checkbox("Subtract sales from current stock", value=True, key="bc-deduct",
                 help="Untick if the current stock you entered already reflects these sales. Added stock is always added.")

@@ -23,42 +23,54 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app opens in your browser at http://localhost:8501. With no Supabase details set, data is
-kept in a file called `balanse_local.db` in this folder. It starts empty: add products or import CSV files
-in **Data Input**. Sample CSV files to try the import with are in `sample_data/`.
+The app opens in your browser at http://localhost:8501. It needs the Supabase details in `.env` (see below);
+without them it says what is missing. Once you sign in, the business starts empty: add products or import CSV files
+in **Data Input**. Sample CSV files to try the import with are in `sample_data/`. For development only,
+`BALANSE_MODE=local` keeps data in a file called `balanse_local.db` in this folder, with no sign-in.
 
 ## Connect Supabase
 
 1. Create a free project at https://supabase.com.
 2. Open **SQL Editor → New query**, paste everything from `sql/schema.sql`, and press **Run**.
-3. Open **Project Settings → API**. Copy the **Project URL** and the **service_role** key.
+3. Open **Project Settings → API**. Copy the **Project URL** and the public **anon** (or **publishable**) key.
 4. Copy `.env.example` to `.env` and fill in:
 
    ```
    SUPABASE_URL=https://your-project.supabase.co
-   SUPABASE_KEY=your-service-role-key
+   SUPABASE_ANON_KEY=your-anon-or-publishable-key
    ```
 
-5. Start the app again, add a product, and check that it appears in the `products` table in Supabase's **Table Editor**.
+   Optional settings, in the same file:
 
-The service_role key is a secret. It stays on the server (Streamlit runs your Python on the server,
-not in the visitor's browser). Do not put it in code, do not commit `.env`, and do not share it.
-The schema switches on Row Level Security with no policies, which blocks the public key.
+   - `BALANSE_EMAIL=on` (or `off`). Use `off` while the Supabase project sends no email: new accounts then open
+     straight away, and "Forgot password?" is hidden.
+   - `CURRENCY_SYMBOL=₱` for the money symbol.
+   - `BALANSE_TZ=Asia/Manila` for the time zone that sets "today" (this is the default).
+
+5. Start the app again. An owner creates a business; staff then join it with a join code. Add a product, and
+   check that it appears in the `products` table in Supabase's **Table Editor**.
+
+The anon key is public, so it is safe inside the app. The data is protected by the Row Level Security rules
+in `sql/schema.sql`, which let each signed-in person reach only their own business's data. The service_role
+(secret) key is different: it bypasses those rules, so the app refuses it. Do not use it, do not put any key
+in code, do not commit `.env`, and do not share it.
 
 Free Supabase projects pause after a period without use. Open the Supabase dashboard and restore
 the project if the app reports that it cannot read the data.
 
 ## Put it online with Streamlit Community Cloud
 
-1. Put this folder in a GitHub repository. `.gitignore` already keeps `.env` and the local data file out.
+1. Put the code in a GitHub repository. The app is in the `balanse-app` folder of `gabrieltradio-hue/Balansev2`
+   (branch `main`). `.gitignore` already keeps `.env` and the local data file out.
 2. Go to https://share.streamlit.io, sign in with GitHub, and choose **Create app**.
-3. Pick the repository and branch, and set **Main file path** to `app.py`.
-4. Open **Advanced settings → Secrets** and paste (see `.streamlit/secrets.toml.example`):
+3. Pick the repository and branch, and set **Main file path** to `balanse-app/app.py`. Open **Advanced settings**
+   and choose Python 3.12.
+4. In **Advanced settings → Secrets**, paste (see `.streamlit/secrets.toml.example`):
 
    ```toml
    SUPABASE_URL = "https://your-project.supabase.co"
-   SUPABASE_KEY = "your-service-role-key"
-   APP_PASSWORD = "choose-a-password"
+   SUPABASE_ANON_KEY = "your-anon-or-publishable-key"
+   BALANSE_EMAIL = "on"
    ```
 
 5. Press **Deploy**.
@@ -66,7 +78,8 @@ the project if the app reports that it cannot read the data.
 Things to know:
 
 - **Use Supabase online.** Without it the app saves to a local file, and Streamlit Cloud wipes that file whenever the app restarts.
-- **Free apps are public.** Set `APP_PASSWORD` so only people with the password can open it.
+- **Free apps are public.** Anyone can load the page, but the data is protected by Supabase sign-in. In Supabase,
+  open **Authentication → URL Configuration** and set the **Site URL** to the app's `*.streamlit.app` address.
 - To change a secret later: the app's **⋮ menu → Settings → Secrets**.
 
 ## Design (version 2)
@@ -92,6 +105,7 @@ Product Details has no menu entry: open it by clicking Details on any product.
 | Sales History | Saved sales by day, by product and date range, with a chart |
 | Product Details | Why this status, the numbers used, suggested action, simple projection, excess estimate, stock and sales history chart, edit and delete |
 | Data Input | Add a product, record a sale, import CSV files with a preview |
+| Barcode Scan | Scan a product's barcode label with the camera to record a sale or added stock; a second tab prints barcode labels |
 | Price Market | Supplier and market prices per stock unit, change from the same supplier, history, money in stock at the latest prices, CSV import |
 | Settings | Sales period, buffer days, maximum and target days of supply |
 
@@ -141,8 +155,9 @@ had to choose.
 python -m pytest tests
 ```
 
-138 automated tests: the calculations and classification against a hand-worked answer key,
-boundary values, input checks, CSV imports, both storage back ends and alerts.
+Automated tests: the calculations and classification against a hand-worked answer key, boundary values,
+input checks, CSV imports, both storage back ends, alerts and the sign-in rules. One barcode-label test is
+skipped unless `reportlab` is installed.
 
 ```bash
 python scripts/make_test_log.py
@@ -156,23 +171,35 @@ Playwright, and a fresh, empty database). It is optional.
 ## Project layout
 
 ```
-app.py                      start here: navigation, optional password
-balanse/engine.py           all formulas and classification rules (no Streamlit, no database)
-balanse/validation.py       checks for forms, settings and CSV files
-balanse/repository.py       storage: Supabase, or a local SQLite file when no credentials are set
-balanse/services.py         load and analyze, save, import, alerts
-tests/demo_fixture.py       made-up test products and their answer key (tests only, not in the app)
-balanse/ui.py               shared screen pieces (status labels, formats, styles)
-balanse/views_overview.py   Dashboard, Inventory, Stock Alerts, Reorder Recommendations
-balanse/views_products.py   Product Details, Sales History, Data Input
-balanse/views_misc.py       Settings
-balanse/views_prices.py     Price Market page
-balanse/price_market.py     Price Market figures (per stock unit, changes, money in stock, CSV check)
-sql/schema.sql              database tables for Supabase
-sample_data/                sample CSV files
-scripts/                    make_sample_csv.py, make_test_log.py
-tests/                      automated tests and the answer key (cases.py)
-docs/                       FORMULAS.md, TEST_LOG.md
+app.py                          start here: navigation, sign-in screens and the pages
+run_balanse.py                  starts the packaged desktop version (Balanse.exe) in its own window
+balanse/__init__.py             package marker with a one-line summary
+balanse/auth.py                 accounts: sign in, create an account, join a business, reset a password (Supabase Auth)
+balanse/session.py              which mode runs (online, preview, local or unconfigured) and who is signed in
+balanse/views_auth.py           the sign-in, account creation, email code and password reset screens
+balanse/loading.py              the loading screen shown while the app starts
+balanse/clock.py                "today", in the time zone named by BALANSE_TZ (default Asia/Manila)
+balanse/engine.py               all formulas and classification rules (no Streamlit, no database)
+balanse/validation.py           checks for forms, settings and CSV files
+balanse/repository.py           storage: Supabase, or a local SQLite file in BALANSE_MODE=local
+balanse/services.py             load and analyze, save, import, alerts
+balanse/ui.py                   shared screen pieces (status labels, formats, styles)
+balanse/views_overview.py       Dashboard, Inventory, Stock Alerts, Reorder Recommendations
+balanse/views_products.py       Product Details, Sales History, Data Input
+balanse/views_misc.py           Settings (limits, stores, team, importing data from this computer)
+balanse/views_prices.py         Price Market page
+balanse/price_market.py         Price Market figures (per stock unit, changes, money in stock, CSV check)
+balanse/barcode_logic.py        barcode scanning and label logic that needs no Streamlit (Code 128 encoder)
+balanse/views_barcode.py        Barcode Scan page: scan to record a sale or stock, and print labels
+balanse/barcode_scanner_component/   the camera scanner component (index.html)
+sql/schema.sql                  database tables and Row Level Security rules for Supabase
+sql/price_market.sql            Price Market table, for a project made before it was built
+sample_data/                    sample CSV files
+scripts/                        make_sample_csv.py, make_test_log.py, make_icon.py, make_build_env.py
+tests/                          automated tests and the answer key (cases.py)
+tests/demo_fixture.py           made-up test products and their answer key (tests only, not in the app)
+tests/fake_supabase.py          in-memory stand-in for Supabase, used by the tests and preview mode
+docs/                           FORMULAS.md, TEST_LOG.md, CODE_WALKTHROUGH.md, BARCODE_SCANNING.md, PRICE_MARKET_PROMPT.md
 ```
 
 ## Implemented
@@ -186,24 +213,21 @@ docs/                       FORMULAS.md, TEST_LOG.md
 - Feature 8 (optional): stock and sales history chart per product
 - Feature 9 (optional): estimated money tied up in excess stock
 - Feature 10 (optional): simple projection of the run-out day against the lead time
-- Supabase storage with a local fallback, optional password, sample CSV files, automated tests and a test log
+- Supabase storage, per-person sign-in with one business per owner and staff join codes, sample CSV files, automated tests and a test log
 
 ## Not complete, and why
 
-- **Supabase has not been tested against a real project.** No credentials were available. The Supabase code runs in the automated tests against a small stand-in that copies the calls it makes, which is not the same as the real service. Test it once with your project before a demonstration.
-- **Streamlit Community Cloud deployment has not been tried.** The steps above follow Streamlit's process, but the app was only run locally.
+- **The automated tests use a stand-in for Supabase.** The live app runs on Streamlit Community Cloud with a real Supabase project, but the tests run against a small stand-in (`tests/fake_supabase.py`). The security rules in `sql/schema.sql` are only enforced, and so only really tested, by Supabase itself.
 - **Default limits are provisional.** The paper sets them after the interviews, and the interview answers in Appendix B give no numbers.
 - **The product category is not final.** The paper chooses it from the interviews.
 - **Usability, ease of understanding and usefulness (Table 8)** need real users and the SUS questionnaire. They cannot be tested by code.
 - **Price Market** records and compares prices only (Stage 1 in docs/PRICE_MARKET_PROMPT.md). It predicts nothing and changes no status. An online project made before it needs sql/price_market.sql run once.
-- **Sign-in is one shared password**, not separate user accounts.
 - **Phones:** the layout was checked at phone width in a desktop browser only, not on a real phone.
 
 ## Future improvements
 
 - Price Market Stages 2 and 3 (holding-cost and shortage-cost estimates, public price sources, demand forecasting), after the team's decisions
 - Count units already on order in the suggested quantity (the paper notes the formula does not yet)
-- Separate accounts and separate data per business
 - Set the default limits and the category from the interview findings
 - Export the alerts and suggestions as a printable report
 - Per-product limits (for example a different maximum for slow sellers), if the interviews support it

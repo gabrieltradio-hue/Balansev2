@@ -18,6 +18,7 @@ from typing import Iterable, Mapping, Optional
 import pandas as pd
 
 from .validation import map_columns, parse_date, parse_number
+from . import clock
 
 KINDS = {"supplier": "Supplier price", "market": "Market price"}
 #: suggestions for the unit a price is quoted per; any short word is accepted
@@ -156,7 +157,7 @@ def product_price(price, *, supplier=None, unit=None, units=None, when=None, sou
     clean, problems = validate_price({
         "product_id": 0, "price_kind": "supplier", "market_or_supplier": NO_SUPPLIER if _blank(supplier) else supplier,
         "recorded_price": price, "price_unit": "" if _blank(unit) else unit, "units_per_price_unit": units,
-        "date_recorded": (today or date.today()) if _blank(when) else when, "data_source": source}, today=today)
+        "date_recorded": (today or clock.today()) if _blank(when) else when, "data_source": source}, today=today)
     clean.pop("product_id")
     problems = [f"Supplier price: {p}" for p in problems]
     return (None if problems else clean), problems

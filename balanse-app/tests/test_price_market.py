@@ -76,7 +76,7 @@ def test_prices_csv_matches_products_and_lists_rejected_rows():
         {"product_name": "cola 1.5 l", "price": "₱480", "unit": "case", "units_per_unit": "24", "supplier_or_market": "Metro",
          "kind": "", "date": "2026-11-05", "source": "DR-1", "note": ""},
         {"product_name": "Cola 1.5 L", "price": "23", "unit": "piece", "units_per_unit": "1", "supplier_or_market": "Palengke",
-         "kind": "market", "date": "11/06/2026", "source": "own survey", "note": "store across the street"},
+         "kind": "market", "date": "2026-11-06", "source": "own survey", "note": "store across the street"},
         {"product_name": "Unknown", "price": "1", "unit": "kg", "units_per_unit": "1", "supplier_or_market": "x",
          "kind": "", "date": "2026-11-05", "source": "y", "note": ""},
         {"product_name": "Cola 1.5 L", "price": "10", "unit": "case", "units_per_unit": "", "supplier_or_market": "Metro",

@@ -120,7 +120,7 @@ create table if not exists price_records (
 create table if not exists businesses (
     id          bigint generated always as identity primary key,
     name        text        not null check (length(trim(name)) between 1 and 80),
-    join_code   text        not null unique default upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8)),
+    join_code   text        not null unique default upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12)),
     created_at  timestamptz not null default now()
 );
 create table if not exists members (
@@ -132,6 +132,20 @@ create table if not exists members (
     created_at    timestamptz not null default now()
 );
 create index if not exists members_business on members (business_id);
+-- New join codes are 12 characters (48 random bits). Older 8-character codes keep working until replaced.
+-- (create table above does not change a table that already exists, so the default is set here too)
+alter table businesses alter column join_code set default upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12));
+
+-- Wrong join codes typed by each signed-in person, so guessing codes can be slowed down.
+-- Row Level Security is on and there are no policies: only the functions below (security definer) touch it.
+create table if not exists join_attempts (
+    id       bigint generated always as identity primary key,
+    user_id  uuid        not null,
+    at       timestamptz not null default now()
+);
+create index if not exists join_attempts_user_at on join_attempts (user_id, at);
+alter table join_attempts enable row level security;
+revoke all on join_attempts from anon, authenticated;
 -- Stores now belong to a business (added before the helper functions below, which refer to it)
 alter table stores add column if not exists business_id bigint references businesses (id) on delete cascade;
 
@@ -179,8 +193,17 @@ declare biz businesses;
 begin
     if auth.uid() is null then raise exception 'Sign in first.'; end if;
     if exists (select 1 from members where user_id = auth.uid()) then raise exception 'This account already belongs to a business.'; end if;
+    delete from join_attempts where at < now() - interval '1 day';
+    if (select count(*) from join_attempts where user_id = auth.uid() and at > now() - interval '1 hour') >= 10 then
+        raise exception 'Too many wrong join codes. Wait an hour, or ask the owner to check the code.';
+    end if;
     select * into biz from businesses where join_code = upper(trim(code));
-    if biz.id is null then raise exception 'That join code is not right. Ask the owner for the current code.'; end if;
+    if biz.id is null then
+        -- A wrong code is recorded and then ANSWERED (not raised): raising would undo the record.
+        insert into join_attempts (user_id) values (auth.uid());
+        return json_build_object('error', 'That join code is not right. Ask the owner for the current code.');
+    end if;
+    delete from join_attempts where user_id = auth.uid();
     insert into members (user_id, business_id, role, display_name, email)
         values (auth.uid(), biz.id, 'staff', coalesce(trim(display_name), ''), coalesce(auth.jwt() ->> 'email', ''));
     return json_build_object('business_id', biz.id, 'business_name', biz.name, 'role', 'staff');
@@ -200,7 +223,7 @@ create or replace function public.new_join_code() returns text
 declare code text;
 begin
     if not public.is_owner() then raise exception 'Only the owner can change the join code.'; end if;
-    code := upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8));
+    code := upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12));
     update businesses set join_code = code where id = public.my_business();
     return code;
 end $$;
@@ -210,6 +233,9 @@ begin
     if not public.is_owner() then raise exception 'Only the owner can remove people.'; end if;
     if member = auth.uid() then raise exception 'The owner cannot remove their own account.'; end if;
     delete from members where user_id = member and business_id = public.my_business() and role = 'staff';
+    -- the removed person may still know the code, so it is replaced
+    update businesses set join_code = upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12))
+        where id = public.my_business();
 end $$;
 
 -- Security ------------------------------------------------------------------

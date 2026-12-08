@@ -27,7 +27,7 @@ if "_booted" not in st.session_state:
 
 # On Streamlit Community Cloud, credentials come from the app's Secrets box instead of .env
 try:
-    for _key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_KEY", "CURRENCY_SYMBOL"):
+    for _key in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_KEY", "CURRENCY_SYMBOL", "BALANSE_EMAIL", "BALANSE_TZ"):
         if _key in st.secrets and not os.environ.get(_key):
             os.environ[_key] = str(st.secrets[_key])
 except Exception:                  # no secrets file: nothing to copy
