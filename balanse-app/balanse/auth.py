@@ -118,6 +118,7 @@ DATABASE_MESSAGES = (
     "Sign in first.",
     "This account already belongs to a business.",
     "That join code is not right. Ask the owner for the current code.",
+    "Too many wrong join codes. Wait an hour, or ask the owner to check the code.",
     "Enter the business name.",
     "Only the owner can change the join code.",
     "Only the owner can remove people.",
@@ -223,7 +224,13 @@ class Accounts:
         code = re.sub(r"[^A-Za-z0-9]", "", code or "").upper()
         if not code:
             raise AuthError("Enter the join code from the business owner.")
-        self._rpc("join_business", {"code": code, "display_name": display_name.strip()})
+        result = self._rpc("join_business", {"code": code, "display_name": display_name.strip()})
+        # The database returns {"error": ...} for a wrong code (instead of raising) so that the
+        # failed attempt is kept and counted by the join-code throttle in sql/schema.sql.
+        if isinstance(result, list):
+            result = result[0] if result else None
+        if isinstance(result, dict) and result.get("error"):
+            raise AuthError(_plain(Exception(result["error"])))
         return self.membership()
 
     def send_reset_code(self, email: str) -> None:

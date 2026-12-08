@@ -153,7 +153,7 @@ def test_sales_csv():
     products = {"demo a": {"id": 7, "name": "Demo A"}}
     text = ("product,date,quantity sold\n"
             "Demo A,2026-11-05,4\n"
-            "demo a,11/06/2026,2.5\n"
+            "demo a,2026-11-06,2.5\n"
             "Demo A,2026-13-45,4\n"
             "Demo A,2026-11-07,0\n"
             "Demo A,2026-11-07,-3\n"

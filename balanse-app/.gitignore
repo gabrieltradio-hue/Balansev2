@@ -1,5 +1,11 @@
 .env
 .streamlit/secrets.toml
 *.db
+*.db.*
+*.db-*
 __pycache__/
 .pytest_cache/
+build/
+dist/
+build_env/
+installer_output/

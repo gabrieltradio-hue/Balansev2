@@ -255,8 +255,8 @@ class RpcCall:
             return SimpleNamespace(data={"business_id": biz["id"], "business_name": biz["name"], "role": "owner"})
         if self.name == "join_business":
             biz = next((b for b in businesses if b["join_code"] == str(self.params.get("code", "")).strip().upper()), None)
-            if biz is None:
-                raise FakeError("That join code is not right. Ask the owner for the current code.")
+            if biz is None:   # like sql/schema.sql: returned, not raised, so the failed attempt is counted
+                return SimpleNamespace(data={"error": "That join code is not right. Ask the owner for the current code."})
             members.append({"user_id": c.user["id"], "business_id": biz["id"], "role": "staff",
                             "display_name": self.params.get("display_name", ""), "email": c.user["email"], "created_at": len(members)})
             return SimpleNamespace(data={"business_id": biz["id"], "business_name": biz["name"], "role": "staff"})

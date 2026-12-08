@@ -71,7 +71,7 @@ def _dashboard_group(key: str, title: str, rows: list) -> None:
     mix: dict = {}
     for r in rows:
         mix[r["status"]] = mix.get(r["status"], 0) + 1
-    summary = " · ".join(f'{n} {ui.STATUS_STYLE[s]["short"].lower()}' for s, n in mix.items())
+    summary = " · ".join(f'{n} {s.lower()}' for s, n in mix.items())
     with st.container(key=key):
         st.markdown(f'<div class="bal-grp">{escape(title)}<span>{escape(summary)}</span></div>', unsafe_allow_html=True)
         for r in rows:
@@ -198,7 +198,7 @@ def inventory() -> None:
 # ====================================================================== Stock Alerts
 def _alert_row(alert: dict, settings) -> None:
     r = alert["result"]
-    columns = st.columns([1.5, 3.3, 1.6, 2.9], vertical_alignment="center", gap="small")
+    columns = st.columns([2.0, 3.0, 1.5, 2.8], vertical_alignment="center", gap="small")
     columns[0].markdown(ui.status_html(r["status"], True), unsafe_allow_html=True)
     columns[1].markdown(f'<div class="bal-nm">{escape(r["name"])}</div><div class="bal-why">{escape(ui.why_text(r, settings))}</div>'
                         f'<div class="bal-act">Suggested: {escape(r["suggested_action"])}</div>', unsafe_allow_html=True)

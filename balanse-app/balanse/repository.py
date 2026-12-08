@@ -67,6 +67,18 @@ class Repository:
         """Wraps one full read of a store, so a back end may avoid asking for the same thing twice."""
         yield
 
+    def get_product(self, product_id) -> Optional[dict]:
+        """ONE product read fresh from storage (not from a cached list), or None if it is gone."""
+        raise NotImplementedError
+
+    def add_sale(self, sale: dict):
+        """Save one sale and return its id (so it can be deleted again if a later step fails)."""
+        self.insert_sales([sale])
+        day = _to_date(sale["sale_date"])
+        mine = [r for r in self.list_sales(sale["product_id"])
+                if r["sale_date"] == day and abs(float(r["quantity_sold"]) - float(sale["quantity_sold"])) < 1e-9]
+        return max((r["id"] for r in mine), default=None)
+
     def upsert_alerts(self, alerts: list[dict]) -> None:
         for alert in alerts:
             self.upsert_alert(alert)
@@ -358,6 +370,10 @@ class LocalRepository(Repository):
         found = {r["id"]: self._product(r) for r in self._rows(f"select * from products where id in ({marks})", ids)}
         return [found[i] for i in ids]
 
+    def get_product(self, product_id) -> Optional[dict]:
+        rows = self._rows("select * from products where id = ? and store_id = ?", [product_id, self.store_id])
+        return self._product(rows[0]) if rows else None
+
     def update_product(self, product_id, fields: dict) -> None:
         allowed = {k: v for k, v in fields.items() if k in ("name", "category", "current_stock", "unit_cost", "lead_time_days", "on_order_units")}
         if not allowed:
@@ -556,6 +572,11 @@ class SupabaseRepository(Repository):
             saved += self._do(lambda part=part: self._client.table("products").insert(part).execute(), "save the products")
         by_name = {r["name"].lower(): self._product(r) for r in saved}
         return [by_name[p["name"].lower()] for p in products if p["name"].lower() in by_name]
+
+    def get_product(self, product_id) -> Optional[dict]:
+        rows = self._do(lambda: self._client.table("products").select("*").eq("id", product_id)
+                        .eq("store_id", self._sid()).execute(), "read the product")
+        return self._product(rows[0]) if rows else None
 
     def update_product(self, product_id, fields: dict) -> None:
         allowed = {k: v for k, v in fields.items() if k in ("name", "category", "current_stock", "unit_cost", "lead_time_days", "on_order_units")}
