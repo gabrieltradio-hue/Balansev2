@@ -258,6 +258,32 @@ class Accounts:
         except Exception:
             pass      # signing out locally is enough; the session is dropped either way
 
+    # -- staying signed in after a page refresh (the token is kept in a cookie by balanse/session.py)
+    def refresh_token(self) -> Optional[str]:
+        """The current Supabase refresh token, or None when nobody is signed in. It changes whenever Supabase
+        renews the session, so callers compare it with what they saved last."""
+        try:
+            current = self.client.auth.get_session()
+        except Exception:
+            return None
+        return getattr(current, "refresh_token", None) or None
+
+    def restore(self, refresh_token: str) -> Optional[Member]:
+        """Sign in again from a saved refresh token (the password is never kept). Raises AuthError when the token is
+        expired, used up or revoked, or the database cannot be reached. Returns None when the account has no business."""
+        try:
+            self.client.auth.refresh_session(refresh_token)
+        except Exception as exc:
+            raise AuthError(_plain(exc)) from exc
+        return self.membership()
+
+    def forget_login(self) -> None:
+        """Drop the login held by this client without revoking the person's other devices."""
+        try:
+            self.client.auth.sign_out({"scope": "local"})
+        except Exception:
+            pass
+
     # -- owner tools
     def new_join_code(self) -> str:
         return self._rpc("new_join_code")
