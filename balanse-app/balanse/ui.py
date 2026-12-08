@@ -106,7 +106,6 @@ a { color:var(--accent); }
 [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > div { order:-1; margin-bottom:.6rem; }
 [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > div:first-child { margin-top:1.5rem; }
 [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > div:has(.st-key-bal-account) { order:1; margin:auto 0 0; padding:1rem 0; }
-.st-key-session-cookies { display:none; }   /* the invisible component that keeps the login cookie (session.sync_cookies) */
 .st-key-bal-account { padding:12px 0 0; border-top:1px solid rgba(255,255,255,.10); gap:.7rem; }
 .st-key-bal-account [data-testid="stMarkdownContainer"] { margin-bottom:0 !important; }
 .bal-who { display:grid; gap:3px; font-size:13px; color:#C9D3E0; line-height:1.35; min-width:0; }
@@ -361,8 +360,6 @@ def stores_changed() -> None:
 def current_store() -> dict:
     by_id = {s["id"]: s for s in stores()}
     chosen = st.session_state.get("store_id")
-    if chosen is None:
-        chosen = session.restored_store()           # the store selected before a page refresh, if still theirs
     if chosen not in by_id:
         last = _repo_resource().store_id
         chosen = last if last in by_id else next(iter(by_id))

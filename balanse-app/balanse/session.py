@@ -12,11 +12,9 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Optional
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from . import auth
 from .auth import Accounts, AuthError, Member
@@ -96,8 +94,6 @@ def set_sign_in_step(view: str) -> None:
 
 def set_member(signed_in: Optional[Member]) -> None:
     st.session_state["member"] = signed_in
-    if signed_in is not None:
-        st.session_state.pop("_clear_cookies", None)
 
 
 def is_owner() -> bool:
@@ -118,88 +114,3 @@ def sign_out() -> None:
     for key in list(st.session_state.keys()):
         del st.session_state[key]
     st.session_state["_booted"] = True     # the app is already running: go straight to sign-in, no loading screen
-    st.session_state["_restore_tried"] = True    # st.context.cookies still shows the old cookie until the page is reloaded
-    st.session_state["_clear_cookies"] = True    # the next run deletes the saved login and store (see sync_cookies)
-
-
-# ---------------------------------------------------------------- staying signed in after a refresh
-# A refresh starts a new Streamlit session, so the Supabase login held in st.session_state is gone. To keep the person
-# signed in, the browser keeps the Supabase REFRESH token (never the password or the access token) in a cookie on the
-# app's own address, written by a tiny component (session_cookie_component/index.html). The server reads it back with
-# st.context.cookies when the new session starts, before the sign-in screen is chosen.
-COOKIE_TOKEN = "balanse_rt"          # the Supabase refresh token; it changes each time Supabase renews the login
-COOKIE_STORE = "balanse_store"       # the id of the store selected in the sidebar
-COOKIE_DAYS = 30                     # how long the browser keeps them
-
-_cookie_component = components.declare_component("balanse_session_cookie", path=str(Path(__file__).parent / "session_cookie_component"))
-
-
-def _read_cookie(name: str) -> str:
-    """A cookie sent by the browser when this session started. Empty when missing or unavailable."""
-    try:
-        value = st.context.cookies.get(name)
-        return value if isinstance(value, str) else ""
-    except Exception:
-        return ""
-
-
-def _stays_signed_in() -> bool:
-    return mode() == "online"        # preview and local modes are unchanged
-
-
-def restore_from_cookie() -> None:
-    """At the start of a new session, sign in again from the saved refresh token. Call it before the sign-in screen is
-    chosen. Quiet on failure: the cookie is deleted and the normal sign-in screen shows."""
-    if not _stays_signed_in() or member() is not None or st.session_state.get("_restore_tried"):
-        return
-    st.session_state["_restore_tried"] = True        # once per session: the cookie seen by the server never updates
-    saved = _read_cookie(COOKIE_TOKEN)
-    if not saved:
-        return
-    found = None
-    try:
-        found = accounts().restore(saved)
-    except AuthError:
-        pass
-    if found is None:
-        # expired, revoked or used-up token, no internet, or the account left its business: start clean
-        kept = st.session_state.pop("_accounts", None)
-        if kept is not None and hasattr(kept, "forget_login"):
-            kept.forget_login()
-        st.session_state["_clear_cookies"] = True
-        return
-    set_member(found)
-    set_sign_in_step("")                             # a leftover ?step=confirm in the address no longer applies
-    try:
-        st.session_state["_restore_store"] = int(_read_cookie(COOKIE_STORE))
-    except ValueError:
-        pass
-
-
-def restored_store() -> Optional[int]:
-    """The store the person had selected before the refresh (used once; the caller checks it is still theirs)."""
-    return st.session_state.pop("_restore_store", None)
-
-
-def cookie_values() -> dict:
-    """What the browser's cookies should hold now: {name: value}; "" deletes; a missing name is left alone."""
-    if member() is not None:
-        values = {}
-        token = accounts().refresh_token()
-        if token:
-            values[COOKIE_TOKEN] = token
-        if st.session_state.get("store_id") is not None:
-            values[COOKIE_STORE] = str(st.session_state["store_id"])
-        return values
-    if st.session_state.get("_clear_cookies"):
-        return {COOKIE_TOKEN: "", COOKIE_STORE: ""}
-    return {}
-
-
-def sync_cookies() -> None:
-    """Draw the invisible component that keeps the cookies current. Call it at the end of every run (it writes only
-    when a value changed, e.g. after Supabase rotated the refresh token, a sign-in, a store change or a sign-out)."""
-    if not _stays_signed_in():
-        return
-    with st.container(key="session-cookies"):       # hidden by a rule in ui.CSS
-        _cookie_component(cookies=cookie_values(), max_age_days=COOKIE_DAYS, key="balanse_session_cookie", default=None)
