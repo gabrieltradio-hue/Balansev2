@@ -40,6 +40,21 @@ st.session_state["_booted"] = True
 
 
 def main() -> None:
+    # Staying signed in is a convenience: if anything in it fails, the app carries on as if there were no saved login
+    try:
+        session.restore_from_cookie()      # a refreshed page signs in again from the saved login, before the sign-in screen is chosen
+    except Exception:
+        pass
+    try:
+        _run()
+    finally:
+        try:
+            session.sync_cookies()         # keeps the saved login current (and deletes it after sign-out)
+        except Exception:
+            pass
+
+
+def _run() -> None:
     # Nobody reaches a page before signing in: until then the app is only the sign-in screens
     if session.member() is None:
         loading.hide(loader)

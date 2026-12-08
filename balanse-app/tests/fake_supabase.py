@@ -37,6 +37,7 @@ class FakeBackend:
         self.tables, self.next_id = {}, 0
         self.users = {}            # email -> {"id", "password", "confirmed", "display_name"}
         self.outbox = {}           # email -> the latest 6-digit code "sent" by email
+        self.refresh_tokens = {}   # refresh token -> email, for the tokens that are still valid
         self.confirm_email = confirm_email
         self._codes = itertools.count(481200)
 
@@ -170,6 +171,27 @@ class FakeAuth:
     def db(self):
         return self.client.db
 
+    def _start_session(self, email):
+        """Log this client in and give it a fresh refresh token, like Supabase does after any sign-in."""
+        self.client.user = self.db.users[email] | {"email": email}
+        token = uuid.uuid4().hex[:12]
+        self.db.refresh_tokens[token] = email
+        self.client.refresh_token = token
+        return SimpleNamespace(access_token="fake", refresh_token=token)
+
+    def get_session(self):
+        if self.client.user is None:
+            return None
+        return SimpleNamespace(access_token="fake", refresh_token=self.client.refresh_token)
+
+    def refresh_session(self, refresh_token=None):
+        """A refresh token works once: it is replaced by a new one. Unknown or used tokens are refused."""
+        email = self.db.refresh_tokens.pop(refresh_token, None)
+        if email is None:
+            raise FakeError("Invalid Refresh Token: Refresh Token Not Found")
+        session = self._start_session(email)
+        return SimpleNamespace(user=SimpleNamespace(id=self.client.user["id"], email=email), session=session)
+
     def sign_up(self, credentials):
         email, password = credentials["email"].lower(), credentials["password"]
         if len(password) < 6:
@@ -183,8 +205,7 @@ class FakeAuth:
         if self.db.confirm_email:
             self.db.send_code(email)
             return SimpleNamespace(user=user, session=None)
-        self.client.user = self.db.users[email] | {"email": email}
-        return SimpleNamespace(user=user, session=SimpleNamespace(access_token="fake"))
+        return SimpleNamespace(user=user, session=self._start_session(email))
 
     def resend(self, params):
         email = params["email"].lower()
@@ -197,8 +218,8 @@ class FakeAuth:
             raise FakeError("Token has expired or is invalid")
         self.db.outbox.pop(email)
         self.db.users[email]["confirmed"] = True
-        self.client.user = self.db.users[email] | {"email": email}
-        return SimpleNamespace(user=SimpleNamespace(id=self.db.users[email]["id"], email=email), session=SimpleNamespace(access_token="fake"))
+        session = self._start_session(email)
+        return SimpleNamespace(user=SimpleNamespace(id=self.db.users[email]["id"], email=email), session=session)
 
     def sign_in_with_password(self, credentials):
         email = credentials["email"].lower()
@@ -207,8 +228,8 @@ class FakeAuth:
             raise FakeError("Invalid login credentials")
         if not account["confirmed"]:
             raise FakeError("Email not confirmed")
-        self.client.user = account | {"email": email}
-        return SimpleNamespace(user=SimpleNamespace(id=account["id"], email=email), session=SimpleNamespace(access_token="fake"))
+        session = self._start_session(email)
+        return SimpleNamespace(user=SimpleNamespace(id=account["id"], email=email), session=session)
 
     def reset_password_for_email(self, email, options=None):
         if email.lower() in self.db.users:          # silent either way, as Supabase is
@@ -226,8 +247,14 @@ class FakeAuth:
         u = self.client.user
         return SimpleNamespace(user=SimpleNamespace(id=u["id"], email=u["email"]) if u else None)
 
-    def sign_out(self):
+    def sign_out(self, options=None):
+        if self.client.user is not None and (options or {}).get("scope", "global") == "global":
+            email = self.client.user["email"]          # Supabase's default scope ends every device's session
+            self.db.refresh_tokens = {t: e for t, e in self.db.refresh_tokens.items() if e != email}
+        elif self.client.user is not None:
+            self.db.refresh_tokens.pop(self.client.refresh_token, None)
         self.client.user = None
+        self.client.refresh_token = None
 
 
 class RpcCall:
@@ -290,6 +317,7 @@ class FakeSupabase:
     def __init__(self, backend: FakeBackend = None):
         self.db = backend or FakeBackend()
         self.user = None
+        self.refresh_token = None
         self.auth = FakeAuth(self)
 
     def membership_row(self):

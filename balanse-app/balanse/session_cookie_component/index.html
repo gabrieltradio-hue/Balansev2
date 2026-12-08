@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Balanse session cookie</title></head>
+<body>
+<script>
+(function () {
+  "use strict";
+  // Streamlit component protocol (no package needed). Keeps the "stay signed in" cookies on this app's own address.
+  // args.cookies is {name: value}. A value of "" or null deletes that cookie; a name that is missing is left alone.
+  // A cookie is written only when it differs from the one already there, so nothing loops or reruns the app.
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
+  }
+  function current(name) {
+    var parts = document.cookie ? document.cookie.split("; ") : [];
+    for (var i = 0; i < parts.length; i++) {
+      var at = parts[i].indexOf("=");
+      if (at > 0 && parts[i].slice(0, at) === name) return decodeURIComponent(parts[i].slice(at + 1));
+    }
+    return "";
+  }
+  function apply(args) {
+    var cookies = (args && args.cookies) || {};
+    var days = (args && args.max_age_days) || 30;
+    var secure = location.protocol === "https:" ? "; Secure" : "";
+    Object.keys(cookies).forEach(function (name) {
+      var value = cookies[name] == null ? "" : String(cookies[name]);
+      if (current(name) === value) return;
+      var age = value === "" ? 0 : Math.round(days * 86400);
+      document.cookie = name + "=" + encodeURIComponent(value) + "; path=/; max-age=" + age + "; SameSite=Strict" + secure;
+    });
+  }
+  window.addEventListener("message", function (event) {
+    if (event.data && event.data.type === "streamlit:render") apply(event.data.args);
+  });
+  send("streamlit:componentReady", { apiVersion: 1 });
+  send("streamlit:setFrameHeight", { height: 0 });
+})();
+</script>
+</body>
+</html>
