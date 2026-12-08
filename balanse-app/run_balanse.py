@@ -86,9 +86,7 @@ def main() -> None:
     import webview
 
     webview.create_window("BALANSE", f"http://127.0.0.1:{port}", width=1280, height=860, min_size=(900, 600))
-    # pywebview forgets cookies when the window closes unless private_mode is off and a storage folder is given.
-    # Balanse keeps the person's login (a cookie, see balanse/session.py) there, so they stay signed in between launches.
-    webview.start(private_mode=False, storage_path=str(data_dir() / "webview"))
+    webview.start()
 
 
 if __name__ == "__main__":
